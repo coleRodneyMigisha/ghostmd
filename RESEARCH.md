@@ -140,3 +140,6 @@ Reading mode render (`GHOSTMD_TIMING=1`): 133 to 140 ms for 2,861 buffer lines (
 ### Watcher (M3)
 `pane::tests::watcher_roundtrip`: external write to first buffer reload through the real notify thread, async channel and GTK main loop: 179 ms (debug build, load about 3.7). Debounce 150 ms. Requirement was under 1 s.
 Scroll mapping test (`pane::tests::scroll_mapping`, real window, 4,900-line file): read-mode scroll to source line 3000 settled exactly after about 1.0 to 1.1 s (the lazy layout validation, debug build); toggling to edit mode and back, and reload, kept the top line exactly (within 0 lines in all three runs).
+
+### Themes and config (M7)
+Tests: `snapshot_tests::theme_snapshots` renders the real window offscreen (`shot::save_png`), reads pixels back and checks the text background and status-line background against each theme in read and edit mode, then rewrites the config file and measures the time until the new theme is on screen: 324 to 409 ms (three runs, debug build, load average about 2.5 to 3.5; includes 200 ms debounce and polling by screenshots). Also checked: colour override, invalid config (message plus defaults), deleted config (default rewritten), first run (file created). PNGs are written to `GHOSTMD_SNAP_DIR` if set. Looked at by eye on the PNGs: both themes legible in read and edit mode.

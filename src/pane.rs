@@ -5,6 +5,7 @@
 use crate::document::{Document, FileStamp, Mode};
 use crate::links::{self, Link};
 use crate::render::{self, Rendered};
+use crate::theme::Theme;
 use crate::reconcile::{self, Action};
 use crate::watch::FileWatcher;
 use crate::save::{self, SaveError};
@@ -28,7 +29,7 @@ pub struct Pane {
     read_stale: Cell<bool>,
     rendered: RefCell<Rendered>,
     on_link: RefCell<Option<Rc<dyn Fn(Link)>>>,
-    msg_label: Label,
+    pub(crate) msg_label: Label,
     reload_bar: GBox,
     missing: Cell<bool>,
     msg_gen: Rc<Cell<u32>>,
@@ -36,6 +37,14 @@ pub struct Pane {
     last_scroll: Cell<f64>,
     watcher: RefCell<Option<FileWatcher>>,
     watch_tx: async_channel::Sender<()>,
+}
+
+fn set_scheme(buffer: &sourceview5::Buffer, dark: bool) {
+    let schemes = sourceview5::StyleSchemeManager::default();
+    let ids: [&str; 2] = if dark { ["Adwaita-dark", "classic-dark"] } else { ["Adwaita", "classic"] };
+    if let Some(s) = ids.iter().find_map(|id| schemes.scheme(id)) {
+        buffer.set_style_scheme(Some(&s));
+    }
 }
 
 pub enum SaveOutcome {
@@ -55,10 +64,7 @@ impl Pane {
         if let Some(lang) = sourceview5::LanguageManager::default().language("markdown") {
             buffer.set_language(Some(&lang));
         }
-        let schemes = sourceview5::StyleSchemeManager::default();
-        if let Some(s) = schemes.scheme("Adwaita-dark").or_else(|| schemes.scheme("classic-dark")) {
-            buffer.set_style_scheme(Some(&s));
-        }
+        set_scheme(&buffer, true);
         buffer.set_highlight_matching_brackets(false);
 
         let edit_view = sourceview5::View::with_buffer(&buffer);
@@ -69,7 +75,7 @@ impl Pane {
         edit_view.set_highlight_current_line(false);
 
         let read_buf = gtk4::TextBuffer::new(None);
-        render::install_tags(&read_buf);
+        render::install_tags(&read_buf, &Theme::dark());
         let read_view = TextView::with_buffer(&read_buf);
         read_view.set_editable(false);
         read_view.set_cursor_visible(false);
@@ -204,6 +210,12 @@ impl Pane {
             p.read_view.set_cursor_from_name(Some(if over { "pointer" } else { "text" }));
         });
         self.read_view.add_controller(motion);
+    }
+
+    /// Apply colours: read-view tags in place (no re-render needed) and the editor scheme.
+    pub fn apply_theme(&self, th: &Theme) {
+        render::install_tags(&self.read_view.buffer(), th);
+        set_scheme(&self.buffer, th.dark);
     }
 
     pub fn is_dirty(&self) -> bool {

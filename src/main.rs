@@ -1,14 +1,19 @@
 mod document;
 #[cfg(test)]
 mod gtk_suite;
+mod config;
 mod links;
+mod live_config;
 mod pane;
 mod reconcile;
 mod render;
 mod save;
 mod scrollmap;
 mod shot;
+#[cfg(test)]
+mod snapshot_tests;
 mod style;
+mod theme;
 mod watch;
 mod window;
 
@@ -35,7 +40,7 @@ fn main() -> glib::ExitCode {
         .flags(gio::ApplicationFlags::NON_UNIQUE)
         .build();
     app.connect_activate(move |app| {
-        style::install();
+        style::apply(&config::Config::default());
         let win = window::build(app, file.clone(), edit);
         if std::env::var_os("GHOSTMD_SHOT").is_some() {
             win.set_default_size(900, 1150);

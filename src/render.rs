@@ -6,16 +6,21 @@ use gtk4::prelude::*;
 use gtk4::{gdk, pango, TextBuffer, TextTag, TextView};
 use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 use crate::scrollmap::ScrollMap;
+use crate::theme::Theme;
 use std::path::Path;
 
 const MAX_IMG_W: f64 = 720.0;
 
-pub fn install_tags(buf: &TextBuffer) {
+/// Create the read-view tags, or update their colours in place (theme change).
+pub fn install_tags(buf: &TextBuffer, th: &Theme) {
     let t = buf.tag_table();
     let mk = |name: &str, f: &dyn Fn(&TextTag)| {
-        let tag = TextTag::new(Some(name));
+        let tag = t.lookup(name).unwrap_or_else(|| {
+            let tag = TextTag::new(Some(name));
+            t.add(&tag);
+            tag
+        });
         f(&tag);
-        t.add(&tag);
     };
     mk("body", &|g| g.set_pixels_below_lines(6));
     let heads = [(1, 1.6), (2, 1.35), (3, 1.18), (4, 1.05), (5, 1.0), (6, 1.0)];
@@ -23,7 +28,7 @@ pub fn install_tags(buf: &TextBuffer) {
         mk(&format!("h{n}"), &move |g| {
             g.set_scale(scale);
             g.set_weight(700);
-            g.set_foreground(Some("#7fb4ca"));
+            g.set_foreground(Some(&th.heading));
             g.set_pixels_above_lines(10);
             g.set_pixels_below_lines(6);
         });
@@ -32,31 +37,31 @@ pub fn install_tags(buf: &TextBuffer) {
     mk("emph", &|g| g.set_style(pango::Style::Italic));
     mk("strike", &|g| g.set_strikethrough(true));
     mk("link", &|g| {
-        g.set_foreground(Some("#7aa2f7"));
+        g.set_foreground(Some(&th.link));
         g.set_underline(pango::Underline::Single);
     });
     mk("code", &|g| {
-        g.set_background(Some("#1f2329"));
-        g.set_foreground(Some("#e0af68"));
+        g.set_background(Some(&th.code_background));
+        g.set_foreground(Some(&th.code));
     });
     mk("codeblock", &|g| {
-        g.set_background(Some("#1a1d22"));
-        g.set_foreground(Some("#c8ccd2"));
+        g.set_background(Some(&th.block_background));
+        g.set_foreground(Some(&th.block));
         g.set_left_margin(20);
         g.set_pixels_below_lines(0);
         g.set_wrap_mode(gtk4::WrapMode::None);
     });
     mk("quote", &|g| {
-        g.set_foreground(Some("#8a8f98"));
+        g.set_foreground(Some(&th.quote));
         g.set_style(pango::Style::Italic);
     });
-    mk("rule", &|g| g.set_foreground(Some("#3a3f47")));
+    mk("rule", &|g| g.set_foreground(Some(&th.rule)));
     mk("table", &|g| {
         g.set_wrap_mode(gtk4::WrapMode::None);
         g.set_pixels_below_lines(0);
-        g.set_foreground(Some("#b8bcc4"));
+        g.set_foreground(Some(&th.foreground));
     });
-    mk("marker", &|g| g.set_foreground(Some("#7fb4ca")));
+    mk("marker", &|g| g.set_foreground(Some(&th.marker)));
 }
 
 /// Indent tag for a quote depth `q` and list depth `d`, created on first use.

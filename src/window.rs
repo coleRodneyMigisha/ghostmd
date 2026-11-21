@@ -18,6 +18,7 @@ pub fn build(app: &Application, file: Option<PathBuf>, edit: bool) -> Applicatio
     win.add_css_class("ghostmd");
     let pane = Pane::new();
     win.set_child(Some(&pane.root));
+    crate::live_config::start(&pane);
 
     if let Some(f) = file {
         if let Err(e) = pane.load(&f) {
