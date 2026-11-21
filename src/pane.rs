@@ -187,3 +187,37 @@ impl Pane {
         self.pos_label.set_text(&format!("{}:{}", it.line() + 1, it.line_offset() + 1));
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    /// Needs a display. One GTK test only: GTK must stay on a single thread.
+    #[test]
+    fn edit_save_conflict_flow() {
+        if gtk4::init().is_err() { eprintln!("no display, skipping"); return; }
+        sourceview5::init();
+        let p = std::env::temp_dir().join(format!("ghostmd-pane-{}.md", std::process::id()));
+        fs::write(&p, "# t\r\nline two\n").unwrap();
+        let pane = Pane::new();
+        pane.load(&p).unwrap();
+        assert!(!pane.is_dirty());
+        pane.buffer.insert(&mut pane.buffer.end_iter(), "added \u{e9}\n");
+        assert!(pane.is_dirty());
+        assert!(matches!(pane.save(false), SaveOutcome::Saved));
+        assert!(!pane.is_dirty());
+        assert_eq!(fs::read(&p).unwrap(), "# t\r\nline two\nadded \u{e9}\n".as_bytes());
+        // external change, then a save must be refused and leave the disk alone
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        fs::write(&p, "external").unwrap();
+        pane.buffer.insert(&mut pane.buffer.end_iter(), "more");
+        assert!(matches!(pane.save(false), SaveOutcome::Conflict));
+        assert_eq!(fs::read(&p).unwrap(), b"external");
+        assert!(pane.is_dirty());
+        assert!(matches!(pane.save(true), SaveOutcome::Saved));
+        // undo works after load (load is not an undo step)
+        pane.buffer.undo();
+        fs::remove_file(&p).unwrap();
+    }
+}

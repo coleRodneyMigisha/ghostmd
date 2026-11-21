@@ -13,6 +13,12 @@ use std::time::Instant;
 
 fn main() -> glib::ExitCode {
     let t0 = Instant::now();
+    // D-004: software renderer by default (measured: far lower RSS and idle CPU
+    // than ngl on this machine). An explicit GSK_RENDERER still wins.
+    if std::env::var_os("GSK_RENDERER").is_none() {
+        // SAFETY: single-threaded at this point, before GTK starts.
+        unsafe { std::env::set_var("GSK_RENDERER", "cairo") };
+    }
     let args: Vec<String> = std::env::args().skip(1).collect();
     let measure = args.iter().any(|a| a == "--measure");
     let edit = args.iter().any(|a| a == "--edit");
