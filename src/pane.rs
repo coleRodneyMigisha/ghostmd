@@ -218,6 +218,11 @@ impl Pane {
         set_scheme(&self.buffer, th.dark);
     }
 
+    /// Computed text colour of the read view (what the CSS currently gives it).
+    pub(crate) fn read_color(&self) -> gtk4::gdk::RGBA {
+        self.read_view.color()
+    }
+
     pub fn is_dirty(&self) -> bool {
         self.buffer.is_modified()
     }
