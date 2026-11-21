@@ -4,6 +4,10 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+async-channel = "2.5.0"
 gtk4 = { version = "0.11.5", features = ["v4_10"] }
+notify = "6"
 pulldown-cmark = "0.13.6"
+serde = { version = "1.0.229", features = ["derive"] }
 sourceview5 = "0.11.3"
+toml = "1.2.2"

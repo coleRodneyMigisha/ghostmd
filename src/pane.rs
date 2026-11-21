@@ -3,7 +3,8 @@
 //! splits (M4) will put several of these in a GtkPaned tree.
 
 use crate::document::{Document, Mode};
-use crate::render;
+use crate::links::{self, Link};
+use crate::render::{self, Rendered};
 use crate::save::{self, SaveError};
 use gtk4::prelude::*;
 use gtk4::{Box as GBox, Label, Orientation, ScrolledWindow, Stack, TextView, WrapMode};
@@ -23,6 +24,8 @@ pub struct Pane {
     mode_label: Label,
     pos_label: Label,
     read_stale: Cell<bool>,
+    rendered: RefCell<Rendered>,
+    on_link: RefCell<Option<Rc<dyn Fn(Link)>>>,
 }
 
 pub enum SaveOutcome {
@@ -86,7 +89,9 @@ impl Pane {
         let pane = Rc::new(Pane {
             root, doc: RefCell::new(Document::empty()), buffer, edit_view, read_view, stack,
             path_label, mode_label, pos_label, read_stale: Cell::new(true),
+            rendered: RefCell::new(Rendered::default()), on_link: RefCell::new(None),
         });
+        pane.wire_links();
         let p = pane.clone();
         pane.buffer.connect_changed(move |_| { p.read_stale.set(true); p.refresh_status(); });
         let p = pane.clone();
@@ -95,6 +100,45 @@ impl Pane {
         pane.buffer.connect_modified_changed(move |_| p.refresh_status());
         pane.refresh_status();
         pane
+    }
+
+    pub fn set_link_handler(&self, f: impl Fn(Link) + 'static) {
+        *self.on_link.borrow_mut() = Some(Rc::new(f));
+    }
+
+    pub fn base_dir(&self) -> Option<PathBuf> {
+        self.doc.borrow().path.as_ref().and_then(|p| p.parent().map(|d| d.to_path_buf()))
+    }
+
+    /// Link target (if any) under a point in read-view widget coordinates.
+    fn link_at(&self, x: f64, y: f64) -> Option<String> {
+        let (bx, by) = self.read_view.window_to_buffer_coords(gtk4::TextWindowType::Widget, x as i32, y as i32);
+        let it = self.read_view.iter_at_location(bx, by)?;
+        let off = it.offset();
+        self.rendered.borrow().links.iter().find(|l| l.start <= off && off < l.end).map(|l| l.dest.clone())
+    }
+
+    fn wire_links(self: &Rc<Self>) {
+        let click = gtk4::GestureClick::new();
+        click.set_button(1);
+        let p = Rc::downgrade(self);
+        click.connect_released(move |_, _, x, y| {
+            let Some(p) = p.upgrade() else { return };
+            if p.read_view.buffer().has_selection() { return; }
+            let Some(dest) = p.link_at(x, y) else { return };
+            let target = links::resolve(p.base_dir().as_deref(), &dest);
+            let h = p.on_link.borrow().clone();
+            if let Some(h) = h { h(target); }
+        });
+        self.read_view.add_controller(click);
+        let motion = gtk4::EventControllerMotion::new();
+        let p = Rc::downgrade(self);
+        motion.connect_motion(move |_, x, y| {
+            let Some(p) = p.upgrade() else { return };
+            let over = p.link_at(x, y).is_some();
+            p.read_view.set_cursor_from_name(Some(if over { "pointer" } else { "text" }));
+        });
+        self.read_view.add_controller(motion);
     }
 
     pub fn is_dirty(&self) -> bool {
@@ -131,7 +175,11 @@ impl Pane {
                     let text = self.buffer.text(&self.buffer.start_iter(), &self.buffer.end_iter(), false);
                     let base: Option<PathBuf> = self.doc.borrow().path.as_ref().and_then(|p| p.parent().map(|d| d.to_path_buf()));
                     let rb = self.read_view.buffer();
-                    render::render(&rb, &self.read_view, &text, base.as_deref());
+                    let t = std::time::Instant::now();
+                    *self.rendered.borrow_mut() = render::render(&rb, &self.read_view, &text, base.as_deref());
+                    if std::env::var_os("GHOSTMD_TIMING").is_some() {
+                        eprintln!("render_ms={:.1} lines={}", t.elapsed().as_secs_f64() * 1000.0, rb.line_count());
+                    }
                 }
                 self.stack.set_visible_child_name("read");
                 self.read_view.grab_focus();

@@ -1,7 +1,9 @@
 mod document;
+mod links;
 mod pane;
 mod render;
 mod save;
+mod scrollmap;
 mod shot;
 mod style;
 mod window;

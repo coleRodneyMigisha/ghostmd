@@ -1,9 +1,11 @@
 //! Main window: one pane, app actions, key bindings, dialogs.
 
+use crate::links::Link;
 use crate::pane::{Pane, SaveOutcome};
 use gtk4::prelude::*;
 use gtk4::{gio, glib, AlertDialog, Application, ApplicationWindow, FileDialog};
-use std::path::PathBuf;
+use std::cell::RefCell;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 pub fn build(app: &Application, file: Option<PathBuf>, edit: bool) -> ApplicationWindow {
@@ -39,6 +41,34 @@ pub fn build(app: &Application, file: Option<PathBuf>, edit: bool) -> Applicatio
             let (p, w) = (p.clone(), w.clone());
             move || open_dialog(&w, &p)
         })
+    });
+    // Links: Markdown opens here (Alt+Left goes back), the rest goes to the default handler.
+    let history: Rc<RefCell<Vec<PathBuf>>> = Rc::new(RefCell::new(Vec::new()));
+    pane.set_link_handler({
+        let (p, w, h) = (pane.clone(), win.clone(), history.clone());
+        move |link| match link {
+            Link::Markdown(path) => {
+                let (p2, w2, h2) = (p.clone(), w.clone(), h.clone());
+                guard_unsaved(&w, &p, move || {
+                    let prev = p2.doc.borrow().path.clone();
+                    open_path(&w2, &p2, &path);
+                    if p2.doc.borrow().path.as_deref() == Some(path.as_path()) {
+                        if let Some(prev) = prev { h2.borrow_mut().push(prev); }
+                    }
+                });
+            }
+            Link::File(path) => launch(&w, &gio::File::for_path(path).uri()),
+            Link::External(uri) => launch(&w, &uri),
+            Link::Anchor(_) | Link::Nothing => {}
+        }
+    });
+    action(&win, app, "back", "<Alt>Left", {
+        let (p, w, h) = (pane.clone(), win.clone(), history.clone());
+        move || {
+            let Some(prev) = h.borrow_mut().pop() else { return };
+            let (p2, w2) = (p.clone(), w.clone());
+            guard_unsaved(&w, &p, move || open_path(&w2, &p2, &prev));
+        }
     });
     action(&win, app, "quit", "<Control>q", {
         let w = win.clone();
@@ -98,6 +128,24 @@ fn guard_unsaved(win: &ApplicationWindow, pane: &Rc<Pane>, then: impl FnOnce() +
         1 => then(),
         2 => save(&w, &p, false, move |ok| if ok { then() }),
         _ => {}
+    });
+}
+
+fn open_path(win: &ApplicationWindow, pane: &Rc<Pane>, path: &Path) {
+    if let Err(e) = pane.load(path) {
+        ask(win, "Cannot open file", &format!("{}: {e}", path.display()), &["OK"], |_| {});
+    }
+    update_title(win, pane);
+}
+
+/// Open a URI with the default handler (browser, mail client, image viewer...).
+fn launch(win: &ApplicationWindow, uri: &str) {
+    let w = win.clone();
+    let u = uri.to_string();
+    gtk4::UriLauncher::new(uri).launch(Some(win), gio::Cancellable::NONE, move |r| {
+        if let Err(e) = r {
+            ask(&w, "Cannot open link", &format!("{u}: {e}"), &["OK"], |_| {});
+        }
     });
 }
 
