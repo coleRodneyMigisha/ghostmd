@@ -93,3 +93,40 @@ Targets table from the brief stays "unverified" until these runs exist.
 - Local: `apt-cache policy`, `pkg-config`, `/proc`, Python `sqlite3`.
 
 Note: search-result summaries were used for most web claims; pages were not individually fetched. Treat version numbers as indicative.
+
+## 7. Build results (21 Nov 2026)
+
+### Step 0: comparison with existing tools (no web browsing; from section 2 research and local checks)
+Local check: `inlyne` and `writ` are not installed and `apt-cache policy` shows no apt package for either, so neither was run. Nothing below about their speed or look is measured.
+
+| | Inlyne | writ | ghostmd (this build) |
+|---|---|---|---|
+| Kind | GPU viewer (wgpu), CLI | GPU editor (winit, wgpu, Vello), young | GTK4 viewer + editor |
+| Edit | no | yes | yes (GtkSourceView) |
+| View rendered | yes | live inline | yes, separate read view |
+| Needs GPU | yes (wgpu) | yes (Vulkan on Mesa) | no (cairo) |
+| Start time / look | not measured | not measured | see below |
+
+Conclusion: neither combines viewer and editor with low-footprint no-GPU rendering, and both would need a GPU stack this laptop lacks (per owner). Path B (build from scratch, with GTK instead of winit/wgpu per D-001) stands. Licences of both were not checked; irrelevant while no code is copied.
+
+### Resolved versions
+gtk4 0.11.5 (feature v4_10), sourceview5 0.11.3, pulldown-cmark 0.13.6, rustc/cargo 1.93.1. Builds cleanly with no warnings. Release binary 1.25 MB (unstripped). Research item 1 answered: yes, they build on 1.93.1.
+
+### Startup (target under 300 ms): NOT CONFIRMED
+Method: `--measure` prints ms from `main` entry to window map and to the first frame-clock after-paint, then quits; `hyperfine -N --warmup 3 --runs 20 './target/release/ghostmd --measure'` for wall time. Warm page cache only.
+Problem: the machine was heavily contended throughout (other jobs: pytest, docker health checks; load average 10 to 20 on 4 cores). Control: `python3 -c pass` took 180 to 670 ms here (normally tens of ms), so wall times are inflated several times over and say little about the app.
+Raw numbers, empty window, cairo, load about 15: hyperfine mean 1.29 s (min 0.72 s); in-process map 290 to 600 ms, first paint 950 to 1270 ms. Later, load 10 to 15: empty window mean 0.92 s (min 0.59 s); with 1,199-line file mean 1.7 s (min 0.79 s). ngl: mean 0.98 to 2.4 s. User CPU per run was 0.34 to 0.62 s under contention. Not usable as a verdict. Re-run on a quiet machine and compare with `python3 -c pass`.
+
+### Idle CPU and memory (1,199-line generated file, after load settled)
+Method: `/proc/PID/stat` utime+stime over 20 to 30 s windows, `/proc/PID/status`.
+
+| Renderer | RSS | RssAnon | RssFile | Idle CPU |
+|---|---|---|---|---|
+| cairo, read | 64 MB | 14 MB | 44 MB | 0 ticks in 3 x 20 s (about 0%); 0.43% in the first window after launch |
+| cairo, edit | 64 MB | 14 MB | 44 MB | 0, 0, then 17 ticks in 20 s (0.85%); with default blinking cursor 0.86% to 1.1% |
+| ngl, read | 181 MB | 80 MB | 102 MB | 2.4% |
+
+RSS 64 MB is under the 120 MB target. PSS and GPU memory not measured (smem not installed). Noise is high under load.
+
+### Not verified by hand
+Key bindings and dialogs (Ctrl+O/S/E/Q, unsaved prompt, conflict dialog) were not driven interactively; save/conflict logic is covered by `cargo test` (unit tests plus a GTK pane test: edit, save, CRLF kept, external change refused). IME, clipboard, undo/redo feel, scroll smoothness, 125% scaling, and X11 were not tested. The look was checked only from offscreen PNG renders (`GHOSTMD_SHOT=path ghostmd --measure file.md`).

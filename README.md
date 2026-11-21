@@ -2,7 +2,7 @@
 
 A lightweight, keyboard-first Markdown workspace for Linux (Ubuntu first).
 
-**Status: planning. No application code exists yet.** Build starts Saturday 2026-11-21. See `BUILD_PLAN.md`.
+**Status: first increment built (viewer/editor, one pane).** Run `cargo build --release` then `./target/release/ghostmd file.md`. Ctrl+E toggles read/edit, Ctrl+S saves, Ctrl+O opens, Ctrl+Q quits. Licence: MIT. See `BUILD_PLAN.md`.
 
 ## Idea
 

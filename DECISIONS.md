@@ -67,3 +67,21 @@ No plugins, graph, sync, collaboration, AI, general code editing, or default she
 ## D-014 — Config (Provisional)
 
 TOML via `serde` in `~/.config/ghostmd/config.toml`. Deferred to M7; not on Saturday.
+
+## Owner decisions of 21 Nov 2026 (decided)
+
+- **D-015 Name and licence:** project name `ghostmd`, MIT licence, `LICENSE` reads "Copyright (c) 2026 Cole Rodney Migisha". Decided 21 Nov 2026.
+- **D-003 / BUILD_PLAN 8.1 Language:** Rust confirmed. Decided 21 Nov 2026.
+- **D-010 Rust source:** apt rustc/cargo 1.93.1. It built gtk4 0.11.5, sourceview5 0.11.3 and pulldown-cmark 0.13.6 without needing rustup. Decided 21 Nov 2026.
+- **Dependencies:** installed by the owner (BUILD_PLAN 8.3). Decided 21 Nov 2026.
+- **Disk:** `target/` on this disk is fine (8.4). Decided 21 Nov 2026.
+- **Font:** JetBrains Mono installed user-level in `~/.local/share/fonts/JetBrainsMono` (8.5); CSS falls back to `monospace`. Decided 21 Nov 2026.
+- **Saturday scope:** M0 + M1 + start of M2 (8.6). Decided 21 Nov 2026.
+- **D-006 Reading mode:** separate rendered view built with pulldown-cmark, toggled with Ctrl+E (8.7). Decided 21 Nov 2026.
+
+## Outcomes of the build (21 Nov 2026)
+
+- **D-004 (Spike A): cairo chosen.** Idle RSS 64 MB (RssAnon 14 MB) under cairo vs 181 MB (RssAnon 80 MB) under ngl; idle CPU about 0% vs about 2.4%. The app sets `GSK_RENDERER=cairo` itself unless the user set one.
+- **D-009 (Spike B): decided.** Tables are monospace box-drawn text (the UI is all monospace, so columns align; wrap off per table). Local images are `GtkPicture` widgets in `GtkTextChildAnchor`, scaled to at most 720 px wide; remote or missing images show `[image: alt]`. Limitations: wide CJK/emoji cells misalign tables; no inline formatting inside table cells; remote images not fetched.
+- **D-012 implemented:** temp file + fsync + rename, permissions copied, symlinks resolved, stamp (mtime, size, inode) compared before save; conflict dialog offers Cancel / Overwrite / Reload. Non-UTF-8 files open read-only (lossy view, never saved). Not yet: `notify` watcher. Buffer text is written back byte-for-byte, so CRLF is preserved.
+- Cursor blink is off (steady cursor) to avoid idle redraws.

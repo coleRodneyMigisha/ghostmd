@@ -1,6 +1,6 @@
 # ghostmd — Build Plan
 
-Status: **planning only. Nothing has been implemented.** Last updated 2026-11-18 (build day: Saturday 2026-11-21).
+Status: **first increment built 21 Nov 2026 (checklist items 1-12 done; see DECISIONS.md outcomes and RESEARCH.md section 7).** Last updated 2026-11-18 (build day: Saturday 2026-11-21).
 
 Legend: **[V]** verified on this machine or from a source listed in RESEARCH.md; **[A]** assumption, to be tested.
 
