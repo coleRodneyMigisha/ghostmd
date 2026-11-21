@@ -22,15 +22,15 @@ install: build
 	install -Dm755 "$(BINARY)" "$(BINDIR)/ghostmd"
 	install -d "$(APPDIR)"
 	exec='$(PREFIX)/bin/ghostmd'; case "$$exec" in *" "*) exec="\"$$exec\"";; esac; \
-	  sed "s|^Exec=.*|Exec=$$exec %F|" ghostmd.desktop > "$(APPDIR)/ghostmd.desktop"
-	chmod 644 "$(APPDIR)/ghostmd.desktop"
+	  sed "s|^Exec=.*|Exec=$$exec %F|" dev.ghostmd.app.desktop > "$(APPDIR)/dev.ghostmd.app.desktop"
+	chmod 644 "$(APPDIR)/dev.ghostmd.app.desktop"
 	install -Dm644 assets/ghostmd.svg "$(ICONDIR)/ghostmd.svg"
 	-update-desktop-database "$(APPDIR)"
 	-gtk-update-icon-cache -f -t "$(DESTDIR)$(PREFIX)/share/icons/hicolor"
 	@echo "installed to $(DESTDIR)$(PREFIX); run 'make set-default' to open Markdown files with ghostmd"
 
 uninstall:
-	rm -f "$(BINDIR)/ghostmd" "$(APPDIR)/ghostmd.desktop" "$(ICONDIR)/ghostmd.svg"
+	rm -f "$(BINDIR)/ghostmd" "$(APPDIR)/dev.ghostmd.app.desktop" "$(ICONDIR)/ghostmd.svg"
 	-update-desktop-database "$(APPDIR)"
 	-gtk-update-icon-cache -f -t "$(DESTDIR)$(PREFIX)/share/icons/hicolor"
 

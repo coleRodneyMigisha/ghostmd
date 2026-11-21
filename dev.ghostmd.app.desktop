@@ -10,4 +10,3 @@ Terminal=false
 Categories=Utility;TextEditor;
 MimeType=text/markdown;text/x-markdown;
 Keywords=markdown;md;notes;
-StartupWMClass=dev.ghostmd.app

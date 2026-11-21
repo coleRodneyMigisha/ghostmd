@@ -33,7 +33,7 @@ fn install_and_uninstall_in_temp_prefix() {
     let prefix = tmp("prefix").join("with space");
     make(&prefix, "install");
     let bin = prefix.join("bin/ghostmd");
-    let desktop = prefix.join("share/applications/ghostmd.desktop");
+    let desktop = prefix.join("share/applications/dev.ghostmd.app.desktop");
     let icon = prefix.join("share/icons/hicolor/scalable/apps/ghostmd.svg");
     assert!(bin.is_file() && desktop.is_file() && icon.is_file());
     use std::os::unix::fs::PermissionsExt;
@@ -62,7 +62,7 @@ fn repo_desktop_file_is_valid() {
         eprintln!("desktop-file-validate not installed, skipping");
         return;
     }
-    let out = Command::new("desktop-file-validate").arg(concat!(env!("CARGO_MANIFEST_DIR"), "/ghostmd.desktop")).output().unwrap();
+    let out = Command::new("desktop-file-validate").arg(concat!(env!("CARGO_MANIFEST_DIR"), "/dev.ghostmd.app.desktop")).output().unwrap();
     assert!(out.status.success(), "{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
 }
 
@@ -93,7 +93,7 @@ fn set_and_unset_default_roundtrip() {
     fs::write(&list, "[Default Applications]\ntext/x-markdown=other.desktop\ntext/html=keep.desktop\n").unwrap();
     script(&home, "set");
     let after = fs::read_to_string(&list).unwrap();
-    assert!(after.contains("text/markdown=ghostmd.desktop") && after.contains("text/x-markdown=ghostmd.desktop"), "{after}");
+    assert!(after.contains("text/markdown=dev.ghostmd.app.desktop") && after.contains("text/x-markdown=dev.ghostmd.app.desktop"), "{after}");
     let state = fs::read_to_string(home.join("state/ghostmd/previous-defaults")).unwrap();
     assert!(state.contains("text/x-markdown=other.desktop"), "{state}");
 
@@ -104,7 +104,7 @@ fn set_and_unset_default_roundtrip() {
     script(&home, "unset");
     let restored = fs::read_to_string(&list).unwrap();
     assert!(restored.contains("text/x-markdown=other.desktop"), "{restored}");
-    assert!(!restored.contains("text/markdown=ghostmd.desktop"), "{restored}");
+    assert!(!restored.contains("text/markdown=dev.ghostmd.app.desktop"), "{restored}");
     assert!(restored.contains("text/html=keep.desktop"), "unrelated entries untouched");
     assert!(!home.join("state/ghostmd/previous-defaults").exists());
     fs::remove_dir_all(&home).unwrap();

@@ -1,11 +1,11 @@
 #!/bin/sh
 # Make ghostmd the default app for Markdown at user level (no sudo), and undo it.
-#   mime-default.sh set     remember the current defaults, then set ghostmd.desktop
+#   mime-default.sh set     remember the current defaults, then set dev.ghostmd.app.desktop
 #   mime-default.sh unset   restore what was recorded (only if ghostmd is still the default)
 # Only ~/.config/mimeapps.list (or $XDG_CONFIG_HOME) is touched.
 set -eu
 
-APP=ghostmd.desktop
+APP=dev.ghostmd.app.desktop
 TYPES="text/markdown text/x-markdown"
 STATE="${XDG_STATE_HOME:-$HOME/.local/state}/ghostmd/previous-defaults"
 CONF="${XDG_CONFIG_HOME:-$HOME/.config}/mimeapps.list"

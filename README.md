@@ -14,7 +14,7 @@ make set-default      # optional: open Markdown files with ghostmd by default
 ghostmd --version
 ```
 
-`make install` puts the binary in `~/.local/bin`, the launcher entry in `~/.local/share/applications/ghostmd.desktop` (with the absolute path in `Exec`, because GNOME may not have `~/.local/bin` on its PATH) and the icon in `~/.local/share/icons/hicolor/scalable/apps/ghostmd.svg`. `make uninstall` removes all three. Use `make install PREFIX=/some/dir` for another location; `DESTDIR` is honoured for packaging.
+`make install` puts the binary in `~/.local/bin`, the launcher entry in `~/.local/share/applications/dev.ghostmd.app.desktop` (with the absolute path in `Exec`, because GNOME may not have `~/.local/bin` on its PATH) and the icon in `~/.local/share/icons/hicolor/scalable/apps/ghostmd.svg`. `make uninstall` removes all three. Use `make install PREFIX=/some/dir` for another location; `DESTDIR` is honoured for packaging.
 
 `make set-default` records the current explicit defaults for `text/markdown` and `text/x-markdown` in `~/.local/state/ghostmd/previous-defaults`, then runs `xdg-mime default ghostmd.desktop text/markdown text/x-markdown` (writes `~/.config/mimeapps.list` only). `make unset-default` restores the recorded values, and only if ghostmd is still the default. Defaults before this was first run on the author's machine: no explicit entry for either type (`xdg-mime query default` printed nothing); the desktop used `org.gnome.TextEditor.desktop` (`gio mime text/markdown`). Undo by hand: delete the two `ghostmd.desktop` lines from `~/.config/mimeapps.list`.
 
