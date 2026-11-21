@@ -1,0 +1,189 @@
+//! A Pane owns one document view: an edit view (GtkSourceView) and a read view
+//! (tagged GtkTextView) in a stack, plus a status line. Single pane for now;
+//! splits (M4) will put several of these in a GtkPaned tree.
+
+use crate::document::{Document, Mode};
+use crate::render;
+use crate::save::{self, SaveError};
+use gtk4::prelude::*;
+use gtk4::{Box as GBox, Label, Orientation, ScrolledWindow, Stack, TextView, WrapMode};
+use sourceview5::prelude::*;
+use std::cell::{Cell, RefCell};
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+
+pub struct Pane {
+    pub root: GBox,
+    pub doc: RefCell<Document>,
+    pub buffer: sourceview5::Buffer,
+    edit_view: sourceview5::View,
+    read_view: TextView,
+    stack: Stack,
+    path_label: Label,
+    mode_label: Label,
+    pos_label: Label,
+    read_stale: Cell<bool>,
+}
+
+pub enum SaveOutcome {
+    Saved,
+    /// Needs a path first (new document).
+    NeedPath,
+    /// File changed on disk since load.
+    Conflict,
+    Failed(String),
+}
+
+impl Pane {
+    pub fn new() -> Rc<Pane> {
+        let buffer = sourceview5::Buffer::new(None);
+        if let Some(lang) = sourceview5::LanguageManager::default().language("markdown") {
+            buffer.set_language(Some(&lang));
+        }
+        let schemes = sourceview5::StyleSchemeManager::default();
+        if let Some(s) = schemes.scheme("Adwaita-dark").or_else(|| schemes.scheme("classic-dark")) {
+            buffer.set_style_scheme(Some(&s));
+        }
+        buffer.set_highlight_matching_brackets(false);
+
+        let edit_view = sourceview5::View::with_buffer(&buffer);
+        edit_view.set_wrap_mode(WrapMode::WordChar);
+        edit_view.set_monospace(true);
+        edit_view.set_auto_indent(true);
+        edit_view.set_show_line_numbers(false);
+        edit_view.set_highlight_current_line(false);
+
+        let read_buf = gtk4::TextBuffer::new(None);
+        render::install_tags(&read_buf);
+        let read_view = TextView::with_buffer(&read_buf);
+        read_view.set_editable(false);
+        read_view.set_cursor_visible(false);
+        read_view.set_wrap_mode(WrapMode::WordChar);
+        read_view.set_monospace(true);
+
+        let stack = Stack::new();
+        stack.set_vexpand(true);
+        for (name, w) in [("read", read_view.upcast_ref::<gtk4::Widget>()), ("edit", edit_view.upcast_ref())] {
+            let sw = ScrolledWindow::builder().child(w).hscrollbar_policy(gtk4::PolicyType::Automatic).build();
+            stack.add_named(&sw, Some(name));
+        }
+        stack.set_visible_child_name("read");
+
+        let path_label = Label::builder().xalign(0.0).hexpand(true).ellipsize(gtk4::pango::EllipsizeMode::Start).build();
+        let mode_label = Label::new(None);
+        mode_label.add_css_class("mode");
+        let pos_label = Label::new(None);
+        let bar = GBox::new(Orientation::Horizontal, 16);
+        bar.add_css_class("statusline");
+        bar.append(&path_label);
+        bar.append(&mode_label);
+        bar.append(&pos_label);
+
+        let root = GBox::new(Orientation::Vertical, 0);
+        root.append(&stack);
+        root.append(&bar);
+
+        let pane = Rc::new(Pane {
+            root, doc: RefCell::new(Document::empty()), buffer, edit_view, read_view, stack,
+            path_label, mode_label, pos_label, read_stale: Cell::new(true),
+        });
+        let p = pane.clone();
+        pane.buffer.connect_changed(move |_| { p.read_stale.set(true); p.refresh_status(); });
+        let p = pane.clone();
+        pane.buffer.connect_cursor_position_notify(move |_| p.refresh_status());
+        let p = pane.clone();
+        pane.buffer.connect_modified_changed(move |_| p.refresh_status());
+        pane.refresh_status();
+        pane
+    }
+
+    pub fn is_dirty(&self) -> bool {
+        self.buffer.is_modified()
+    }
+
+    pub fn load(&self, path: &Path) -> std::io::Result<()> {
+        let (doc, text) = Document::load(path)?;
+        self.buffer.begin_irreversible_action();
+        self.buffer.set_text(&text);
+        self.buffer.end_irreversible_action();
+        self.buffer.set_modified(false);
+        self.buffer.place_cursor(&self.buffer.start_iter());
+        self.edit_view.set_editable(!doc.read_only);
+        *self.doc.borrow_mut() = doc;
+        self.set_mode(Mode::Read);
+        Ok(())
+    }
+
+    pub fn mode(&self) -> Mode {
+        self.doc.borrow().mode
+    }
+
+    pub fn toggle_mode(&self) {
+        let next = if self.mode() == Mode::Read { Mode::Edit } else { Mode::Read };
+        self.set_mode(next);
+    }
+
+    fn set_mode(&self, mode: Mode) {
+        self.doc.borrow_mut().mode = mode;
+        match mode {
+            Mode::Read => {
+                if self.read_stale.replace(false) {
+                    let text = self.buffer.text(&self.buffer.start_iter(), &self.buffer.end_iter(), false);
+                    let base: Option<PathBuf> = self.doc.borrow().path.as_ref().and_then(|p| p.parent().map(|d| d.to_path_buf()));
+                    let rb = self.read_view.buffer();
+                    render::render(&rb, &self.read_view, &text, base.as_deref());
+                }
+                self.stack.set_visible_child_name("read");
+                self.read_view.grab_focus();
+            }
+            Mode::Edit => {
+                self.stack.set_visible_child_name("edit");
+                self.edit_view.grab_focus();
+            }
+        }
+        self.refresh_status();
+    }
+
+    pub fn save(&self, force: bool) -> SaveOutcome {
+        let (path, stamp, ro) = {
+            let d = self.doc.borrow();
+            (d.path.clone(), d.stamp, d.read_only)
+        };
+        if ro {
+            return SaveOutcome::Failed("file is not valid UTF-8; opened read-only to avoid corrupting it".into());
+        }
+        let Some(path) = path else { return SaveOutcome::NeedPath };
+        let text = self.buffer.text(&self.buffer.start_iter(), &self.buffer.end_iter(), false);
+        match save::write_atomic(&path, text.as_bytes(), if force { None } else { stamp }) {
+            Ok(st) => {
+                self.doc.borrow_mut().stamp = Some(st);
+                self.buffer.set_modified(false);
+                SaveOutcome::Saved
+            }
+            Err(SaveError::ExternalChange) => SaveOutcome::Conflict,
+            Err(SaveError::Io(e)) => SaveOutcome::Failed(e.to_string()),
+        }
+    }
+
+    pub fn save_as(&self, path: &Path) -> SaveOutcome {
+        {
+            let mut d = self.doc.borrow_mut();
+            d.path = Some(path.to_path_buf());
+            d.stamp = None;
+        }
+        self.read_stale.set(true);
+        self.save(true)
+    }
+
+    pub fn refresh_status(&self) {
+        let d = self.doc.borrow();
+        let name = d.path.as_ref().map(|p| p.display().to_string()).unwrap_or_else(|| "[no file]".into());
+        let mut s = name;
+        if self.buffer.is_modified() { s.push_str(" ●"); }
+        if d.read_only { s.push_str(" (read-only: not UTF-8)"); }
+        self.path_label.set_text(&s);
+        self.mode_label.set_text(d.mode.label());
+        let it = self.buffer.iter_at_offset(self.buffer.cursor_position());
+        self.pos_label.set_text(&format!("{}:{}", it.line() + 1, it.line_offset() + 1));
+    }
+}

@@ -1,33 +1,51 @@
+mod document;
+mod pane;
+mod render;
+mod save;
+mod shot;
 mod style;
+mod window;
 
 use gtk4::prelude::*;
-use gtk4::{gio, glib, Application, ApplicationWindow};
+use gtk4::{gio, glib, Application};
+use std::path::PathBuf;
 use std::time::Instant;
 
 fn main() -> glib::ExitCode {
     let t0 = Instant::now();
-    let measure = std::env::args().any(|a| a == "--measure");
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let measure = args.iter().any(|a| a == "--measure");
+    let edit = args.iter().any(|a| a == "--edit");
+    let file: Option<PathBuf> = args.iter().find(|a| !a.starts_with("--")).map(PathBuf::from);
+
     let app = Application::builder()
         .application_id("dev.ghostmd.app")
         .flags(gio::ApplicationFlags::NON_UNIQUE)
         .build();
     app.connect_activate(move |app| {
         style::install();
-        let win = ApplicationWindow::builder()
-            .application(app)
-            .default_width(900)
-            .default_height(640)
-            .title("ghostmd")
-            .build();
-        win.add_css_class("ghostmd");
+        let win = window::build(app, file.clone(), edit);
+        if std::env::var_os("GHOSTMD_SHOT").is_some() {
+            win.set_default_size(900, 1150);
+        }
         if measure {
             let app = app.clone();
             win.connect_map(move |w| {
+                let shot = std::env::var("GHOSTMD_SHOT").ok();
                 let app = app.clone();
                 eprintln!("map_ms={:.1}", t0.elapsed().as_secs_f64() * 1000.0);
                 if let Some(clock) = w.frame_clock() {
+                    let w2 = w.clone();
+                    let n = std::cell::Cell::new(0u32);
                     clock.connect_after_paint(move |_| {
-                        eprintln!("first_paint_ms={:.1}", t0.elapsed().as_secs_f64() * 1000.0);
+                        n.set(n.get() + 1);
+                        if n.get() == 1 {
+                            eprintln!("first_paint_ms={:.1}", t0.elapsed().as_secs_f64() * 1000.0);
+                        }
+                        // With a screenshot requested, wait for a settled frame.
+                        let want = if shot.is_some() { 4 } else { 1 };
+                        if n.get() < want { return; }
+                        if let Some(p) = &shot { shot::save_png(w2.upcast_ref(), p); }
                         app.quit();
                     });
                 }
