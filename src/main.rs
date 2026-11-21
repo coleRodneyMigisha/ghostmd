@@ -14,11 +14,13 @@ mod save;
 mod scheme;
 mod scrollmap;
 mod shot;
+mod state;
 #[cfg(test)]
 mod snapshot_tests;
 mod style;
 mod theme;
 mod watch;
+mod zoom;
 mod window;
 
 use gtk4::prelude::*;

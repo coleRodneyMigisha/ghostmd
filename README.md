@@ -34,10 +34,18 @@ ghostmd "my notes/day one.md"
 | Ctrl+O | open a file |
 | Ctrl+Q | quit (asks if there are unsaved changes) |
 | Alt+Left | back to the previous document after following a `.md` link |
+| Ctrl+plus, Ctrl+=, Ctrl+keypad plus | bigger text, 1 pt per step (max 48 pt) |
+| Ctrl+minus, Ctrl+keypad minus | smaller text, 1 pt per step (min 6 pt) |
+| Ctrl+0 | back to the `font_size` of the config |
+| Ctrl+mouse wheel | zoom, same steps (wheel up is bigger) |
 
 Reading mode renders headings, emphasis, inline code, code blocks, nested lists, task lists, block quotes, tables (as aligned box-drawn text) and local images. Clicking a link opens it: relative `.md` links open in ghostmd, anything else (web, mail, other files) in the default application.
 
 If the file changes on disk: a clean buffer reloads by itself within about a second; with unsaved edits a bar asks "Reload / Keep mine". If it is deleted or moved, the buffer stays, the status line says so, and Ctrl+S offers to recreate it.
+
+## Zoom
+
+The zoom changes the text in reading and editing views and the status line (the side panel, when it exists, scales with the status line). The status line shows the size for two seconds ("14 pt"), and the top line of the view stays where it was. The zoom is stored as an offset from `font_size` in the state file, `$XDG_STATE_HOME/ghostmd/state.toml` (default `~/.local/state/ghostmd/state.toml`), never in `config.toml`. If you change `font_size` in the config (while running, or between runs) the zoom is dropped and the new size is used; any other config change keeps it.
 
 ## Config
 

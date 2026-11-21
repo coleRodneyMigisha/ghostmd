@@ -120,11 +120,11 @@ pub(crate) fn theme_snapshots() {
 
     let cfg_path = dir.join("config.toml");
     fs::write(&cfg_path, "theme = \"dark\"\n").unwrap();
-    live_config::start_at(&e.pane, cfg_path.clone());
+    live_config::start_at(&e.pane, cfg_path.clone(), None);
     let (dark, light) = (Theme::dark(), Theme::light());
     e.wait_theme(&dark);
     {
-        use sourceview5::prelude::StyleSchemeExt;
+        use sourceview5::prelude::*;
         let id = e.pane.buffer.style_scheme().map(|s| s.id().to_string());
         assert_eq!(id.as_deref(), Some("ghostmd-dark"), "editor uses the generated dark scheme");
     }
@@ -177,7 +177,7 @@ pub(crate) fn theme_snapshots() {
     // first run: no file at all
     let fresh = dir.join("fresh/ghostmd/config.toml");
     let _ = fs::remove_dir_all(dir.join("fresh"));
-    assert_eq!(live_config::start_at(&e.pane, fresh.clone()), Config::default());
+    assert_eq!(live_config::start_at(&e.pane, fresh.clone(), None).config(), Config::default());
     assert!(fresh.exists());
     style::apply(&Config::default());
     eprintln!("snapshot: {} pixel checks done, {} skipped (no frames)", e.pixel_checks, e.skipped);

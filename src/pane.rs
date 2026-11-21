@@ -225,6 +225,15 @@ impl Pane {
         self.read_view.color()
     }
 
+    /// Font size (points) the read view currently uses.
+    #[cfg(test)]
+    pub(crate) fn read_font_pt(&self) -> f64 {
+        self.read_view.pango_context().font_description().map_or(0.0, |f| {
+            let v = f.size() as f64 / 1024.0;
+            if f.is_size_absolute() { v * 0.75 } else { v } // CSS points become absolute px at 96 dpi
+        })
+    }
+
     pub fn is_dirty(&self) -> bool {
         self.buffer.is_modified()
     }
@@ -318,12 +327,16 @@ impl Pane {
 
     /// Transient text in the status line, cleared after a few seconds.
     pub fn message(&self, text: &str) {
+        self.message_for(text, 8);
+    }
+
+    pub fn message_for(&self, text: &str, secs: u64) {
         self.msg_label.set_text(text);
         let g = self.msg_gen.get().wrapping_add(1);
         self.msg_gen.set(g);
         let l = self.msg_label.clone();
         let gen_cell = self.msg_gen.clone();
-        glib::timeout_add_local_once(std::time::Duration::from_secs(8), move || {
+        glib::timeout_add_local_once(std::time::Duration::from_secs(secs), move || {
             if gen_cell.get() == g { l.set_text(""); }
         });
     }

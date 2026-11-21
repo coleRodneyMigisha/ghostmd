@@ -12,5 +12,6 @@ fn gtk_suite() {
     crate::pane::tests::external_change_flow();
     crate::pane::tests::watcher_roundtrip();
     crate::pane::tests::scroll_mapping();
+    crate::live_config::tests::zoom_flow();
     crate::snapshot_tests::theme_snapshots();
 }

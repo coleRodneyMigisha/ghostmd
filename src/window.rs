@@ -18,7 +18,7 @@ pub fn build(app: &Application, file: Option<PathBuf>, edit: bool, ignored: usiz
     win.add_css_class("ghostmd");
     let pane = Pane::new();
     win.set_child(Some(&pane.root));
-    crate::live_config::start(&pane);
+    let live = crate::live_config::start(&pane);
     // (start-up note shown below, after the config message)
 
     let mut note = None;
@@ -86,6 +86,35 @@ pub fn build(app: &Application, file: Option<PathBuf>, edit: bool, ignored: usiz
             guard_unsaved(&w, &p, move || open_path(&w2, &p2, &prev));
         }
     });
+    // Zoom (D-029). Several accelerators each: the shifted and unshifted keys differ by layout.
+    action_keys(&win, app, "zoom-in", &["<Control>plus", "<Control>equal", "<Control><Shift>equal", "<Control>KP_Add"], {
+        let l = live.clone();
+        move || l.zoom_step(1)
+    });
+    action_keys(&win, app, "zoom-out", &["<Control>minus", "<Control>KP_Subtract", "<Control>underscore"], {
+        let l = live.clone();
+        move || l.zoom_step(-1)
+    });
+    action_keys(&win, app, "zoom-reset", &["<Control>0", "<Control>KP_0"], {
+        let l = live.clone();
+        move || l.zoom_reset()
+    });
+    // Ctrl + wheel. Capture phase so the scrolled window never sees it.
+    {
+        let wheel = gtk4::EventControllerScroll::new(gtk4::EventControllerScrollFlags::VERTICAL);
+        wheel.set_propagation_phase(gtk4::PropagationPhase::Capture);
+        let (l, acc) = (live.clone(), std::cell::Cell::new(0.0f64));
+        wheel.connect_scroll(move |c, _, dy| {
+            if !c.current_event_state().contains(gtk4::gdk::ModifierType::CONTROL_MASK) {
+                return glib::Propagation::Proceed;
+            }
+            acc.set(acc.get() + dy); // smooth (touchpad) deltas add up to whole steps
+            while acc.get() <= -1.0 { acc.set(acc.get() + 1.0); l.zoom_step(1); }
+            while acc.get() >= 1.0 { acc.set(acc.get() - 1.0); l.zoom_step(-1); }
+            glib::Propagation::Stop
+        });
+        win.add_controller(wheel);
+    }
     action(&win, app, "quit", "<Control>q", {
         let w = win.clone();
         move || w.close()
@@ -96,8 +125,10 @@ pub fn build(app: &Application, file: Option<PathBuf>, edit: bool, ignored: usiz
     {
         let p = pane.clone();
         let allow = allow.clone();
+        let live = live.clone();
         win.connect_close_request(move |w| {
             if allow.get() || !p.is_dirty() {
+                live.flush();
                 return glib::Propagation::Proceed;
             }
             let (w, allow) = (w.clone(), allow.clone());
@@ -118,10 +149,14 @@ pub fn build(app: &Application, file: Option<PathBuf>, edit: bool, ignored: usiz
 }
 
 fn action(win: &ApplicationWindow, app: &Application, name: &str, accel: &str, f: impl Fn() + 'static) {
+    action_keys(win, app, name, &[accel], f);
+}
+
+fn action_keys(win: &ApplicationWindow, app: &Application, name: &str, accels: &[&str], f: impl Fn() + 'static) {
     let a = gio::SimpleAction::new(name, None);
     a.connect_activate(move |_, _| f());
     win.add_action(&a);
-    app.set_accels_for_action(&format!("win.{name}"), &[accel]);
+    app.set_accels_for_action(&format!("win.{name}"), accels);
 }
 
 fn update_title(win: &ApplicationWindow, pane: &Pane) {
