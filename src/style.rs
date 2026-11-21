@@ -26,7 +26,7 @@ pub fn apply(cfg: &Config) {
             *p = Some(provider);
         }
         if let Some(provider) = p.as_ref() {
-            provider.load_from_data(&theme.css(cfg));
+            provider.load_from_string(&theme.css(cfg));
         }
     });
 }

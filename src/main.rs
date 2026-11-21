@@ -1,6 +1,7 @@
 mod document;
 #[cfg(test)]
 mod gtk_suite;
+mod browse;
 mod cli;
 mod config;
 mod contrast;
@@ -14,6 +15,7 @@ mod save;
 mod scheme;
 mod scrollmap;
 mod shot;
+mod sidebar;
 mod state;
 #[cfg(test)]
 mod snapshot_tests;

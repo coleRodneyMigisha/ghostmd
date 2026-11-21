@@ -6,7 +6,7 @@ A lightweight, keyboard-first Markdown workspace for Linux (Ubuntu first).
 
 ## Install (no sudo)
 
-Needs GTK 4, GtkSourceView 5 and a Rust toolchain (`cargo`).
+Needs GTK 4.12 or newer, GtkSourceView 5 and a Rust toolchain (`cargo`).
 
 ```sh
 make install          # builds with --release, installs under ~/.local
@@ -31,9 +31,11 @@ ghostmd "my notes/day one.md"
 |---|---|
 | Ctrl+E | toggle reading and editing (scroll position is kept by source line) |
 | Ctrl+S | save (atomic; refuses if the file changed on disk, asks before recreating a deleted file) |
-| Ctrl+O | open a file |
+| Ctrl+O | open a file (system dialog) |
+| Ctrl+B | show or hide the side panel (browse folders) |
+| Ctrl+P, or / in the panel | filter the panel's list by name |
 | Ctrl+Q | quit (asks if there are unsaved changes) |
-| Alt+Left | back to the previous document after following a `.md` link |
+| Alt+Left | back to the previous document after following a `.md` link or opening one from the panel |
 | Ctrl+plus, Ctrl+=, Ctrl+keypad plus | bigger text, 1 pt per step (max 48 pt) |
 | Ctrl+minus, Ctrl+keypad minus | smaller text, 1 pt per step (min 6 pt) |
 | Ctrl+0 | back to the `font_size` of the config |
@@ -43,9 +45,25 @@ Reading mode renders headings, emphasis, inline code, code blocks, nested lists,
 
 If the file changes on disk: a clean buffer reloads by itself within about a second; with unsaved edits a bar asks "Reload / Keep mine". If it is deleted or moved, the buffer stays, the status line says so, and Ctrl+S offers to recreate it.
 
+## Browsing folders
+
+Ctrl+B toggles a side panel on the left; it is also shown when ghostmd starts without a file. It lists the sub-folders and Markdown files (`.md`, `.markdown`, `.mdown`) of one folder, folders first, then by name. It starts at the open file's folder, or at the folder you last browsed, or at `$HOME`. Hidden entries are left out unless `show_hidden = true`; `.git`, `node_modules`, `target`, `.venv`, `venv`, `__pycache__` and `.cache` are never listed. A folder with more than 2,000 matching entries shows the first 2,000 and a last row "… N more" (use the filter or a sub-folder).
+
+| In the panel | |
+|---|---|
+| Up / Down, Page Up / Down, Home / End | move |
+| Enter or click | open the file (unsaved-changes prompt first, scroll, watcher and Alt+Left history work as for links), or go into the folder |
+| Backspace, Alt+Up, the "Up" button | parent folder (the folder you left stays selected) |
+| "Home" button | `$HOME` |
+| "Open folder…" button | choose any folder (system folder chooser) |
+| `/` or Ctrl+P | filter box: type to narrow the list, Enter opens the first match, Down goes to the list, Esc clears it |
+| Esc | back to the document |
+
+The open file is shown in bold with a bar at its left when it is in the listed folder. The list is read on a worker thread and refreshed (debounced) when files are added, removed or renamed in the folder. The panel's visibility, width and last folder are kept in the state file (see Zoom), not in `config.toml`. This is a list you move through, one folder at a time, not an expandable tree (D-030).
+
 ## Zoom
 
-The zoom changes the text in reading and editing views and the status line (the side panel, when it exists, scales with the status line). The status line shows the size for two seconds ("14 pt"), and the top line of the view stays where it was. The zoom is stored as an offset from `font_size` in the state file, `$XDG_STATE_HOME/ghostmd/state.toml` (default `~/.local/state/ghostmd/state.toml`), never in `config.toml`. If you change `font_size` in the config (while running, or between runs) the zoom is dropped and the new size is used; any other config change keeps it.
+The zoom changes the text in reading and editing views and the status line (the side panel scales with the status line). The status line shows the size for two seconds ("14 pt"), and the top line of the view stays where it was. The zoom is stored as an offset from `font_size` in the state file, `$XDG_STATE_HOME/ghostmd/state.toml` (default `~/.local/state/ghostmd/state.toml`), never in `config.toml`. If you change `font_size` in the config (while running, or between runs) the zoom is dropped and the new size is used; any other config change keeps it.
 
 ## Config
 
@@ -59,6 +77,7 @@ The zoom changes the text in reading and editing views and the status line (the 
 | `line_height` | `1.3` | multiple of the font size, 0.8 to 3.0 |
 | `padding` | `16` | horizontal padding in pixels (vertical is half), 0 to 200 |
 | `cursor_blink` | `false` | blinking cursor |
+| `show_hidden` | `false` | show hidden files and folders in the side panel |
 | `ghostty_theme` | unset | name of a Ghostty theme to take the dark colours from; `"none"` ignores Ghostty |
 | `[colors]` | none | optional `#rgb` / `#rrggbb` overrides: `background foreground accent heading link code code_background block block_background quote rule marker status_background status_foreground selection_background selection_foreground warning` |
 

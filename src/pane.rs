@@ -29,6 +29,7 @@ pub struct Pane {
     read_stale: Cell<bool>,
     rendered: RefCell<Rendered>,
     on_link: RefCell<Option<Rc<dyn Fn(Link)>>>,
+    on_path: RefCell<Option<Rc<dyn Fn()>>>,
     pub(crate) msg_label: Label,
     reload_bar: GBox,
     missing: Cell<bool>,
@@ -124,7 +125,7 @@ impl Pane {
         let pane = Rc::new(Pane {
             root, doc: RefCell::new(Document::empty()), buffer, edit_view, read_view, stack,
             path_label, mode_label, pos_label, read_stale: Cell::new(true),
-            rendered: RefCell::new(Rendered::default()), on_link: RefCell::new(None),
+            rendered: RefCell::new(Rendered::default()), on_link: RefCell::new(None), on_path: RefCell::new(None),
             msg_label, reload_bar, missing: Cell::new(false), msg_gen: Rc::new(Cell::new(0)),
             scroll_target: Cell::new(None), last_scroll: Cell::new(0.0),
             watcher: RefCell::new(None), watch_tx,
@@ -176,6 +177,21 @@ impl Pane {
 
     pub fn set_link_handler(&self, f: impl Fn(Link) + 'static) {
         *self.on_link.borrow_mut() = Some(Rc::new(f));
+    }
+
+    /// Called after a different document (or a new path) became current.
+    pub fn set_path_handler(&self, f: impl Fn() + 'static) {
+        *self.on_path.borrow_mut() = Some(Rc::new(f));
+    }
+
+    fn path_changed(&self) {
+        let h = self.on_path.borrow().clone();
+        if let Some(h) = h { h(); }
+    }
+
+    /// Give the keyboard focus to the view of the current mode.
+    pub fn focus_view(&self) {
+        self.view_for(self.mode()).grab_focus();
     }
 
     pub fn base_dir(&self) -> Option<PathBuf> {
@@ -244,6 +260,7 @@ impl Pane {
         self.buffer.place_cursor(&self.buffer.start_iter());
         self.set_mode(Mode::Read);
         self.arm_watcher();
+        self.path_changed();
         Ok(())
     }
 
@@ -488,6 +505,7 @@ impl Pane {
         self.read_stale.set(true);
         let out = self.save(true);
         self.arm_watcher();
+        self.path_changed();
         out
     }
 

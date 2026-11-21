@@ -95,6 +95,32 @@ window.ghostmd headerbar button {{ color: {sfg}; }}
 }}
 .statusline .mode {{ color: {accent}; }}
 .statusline .msg {{ color: {warn}; }}
+.sidebar {{
+  background-color: {sbg};
+  color: {fg};
+  font-family: "{family}", monospace;
+  font-size: {ssize}pt;
+}}
+.sidebar button.sidebar-button {{
+  background: none; box-shadow: none; border: none; border-radius: 0;
+  color: {sfg}; padding: 3px 8px; min-height: 0; min-width: 0;
+}}
+.sidebar button.sidebar-button:hover {{ color: {accent}; }}
+.sidebar-path {{ color: {sfg}; padding: 2px 10px 6px 10px; }}
+.sidebar-status {{ color: {warn}; padding: 2px 10px; }}
+.sidebar entry.sidebar-filter {{
+  background: {cbg}; color: {fg}; caret-color: {accent};
+  border: none; border-bottom: 1px solid {accent}; border-radius: 0; box-shadow: none;
+  margin: 0 8px 4px 8px; padding: 2px 4px; min-height: 0;
+}}
+.sidebar-list {{ background: transparent; color: {fg}; }}
+.sidebar-list > row {{ padding: 2px 10px; min-height: 0; background: transparent; border-radius: 0; }}
+.sidebar-list > row label.dir {{ color: {accent}; }}
+.sidebar-list > row label.current {{ color: {heading}; font-weight: bold; border-left: 2px solid {heading}; padding-left: 6px; }}
+.sidebar-list > row label.more {{ color: {sfg}; font-style: italic; }}
+.sidebar-list > row:selected {{ background-color: {selbg}; }}
+.sidebar-list > row:selected label {{ color: {selfg}; border-left-color: {selfg}; }}
+.ghostmd-paned > separator {{ min-width: 1px; background: {rule}; }}
 .reloadbar {{
   background-color: {sbg};
   color: {warn};
@@ -106,7 +132,7 @@ window.ghostmd headerbar button {{ color: {sfg}; }}
 "#,
             bg = self.background, fg = self.foreground, accent = self.accent,
             selbg = self.selection_background, selfg = self.selection_foreground,
-            rule = self.rule, sbg = self.status_background, sfg = self.status_foreground, warn = self.warning,
+            rule = self.rule, heading = self.heading, cbg = self.code_background, sbg = self.status_background, sfg = self.status_foreground, warn = self.warning,
             size = cfg.font_size, ssize = (cfg.font_size * 10.0 / 13.0).max(6.0),
             lh = cfg.line_height, px = cfg.padding,
         )

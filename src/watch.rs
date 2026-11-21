@@ -41,6 +41,53 @@ impl Debouncer {
     }
 }
 
+/// Thread that turns raw events into one callback per quiet period; it ends when
+/// the sending side (the watcher) is dropped.
+fn spawn_debounced(rx: mpsc::Receiver<()>, quiet: Duration, on_change: impl Fn() + Send + 'static) -> std::io::Result<()> {
+    std::thread::Builder::new().name("ghostmd-watch".into()).spawn(move || {
+        let mut deb = Debouncer::new(quiet);
+        loop {
+            let got = match deb.deadline() {
+                Some(d) => rx.recv_timeout(d.saturating_duration_since(Instant::now())),
+                None => rx.recv().map_err(|_| RecvTimeoutError::Disconnected),
+            };
+            match got {
+                Ok(()) => deb.event(Instant::now()),
+                Err(RecvTimeoutError::Timeout) => {
+                    if deb.fire(Instant::now()) {
+                        on_change();
+                    }
+                }
+                Err(RecvTimeoutError::Disconnected) => break,
+            }
+        }
+    })?;
+    Ok(())
+}
+
+/// Watches one directory for entries being added, removed or renamed (not for
+/// content changes, which do not alter a listing). Non-recursive, debounced.
+pub struct DirWatcher {
+    _watcher: notify::RecommendedWatcher,
+}
+
+impl DirWatcher {
+    pub fn new(dir: &Path, quiet: Duration, on_change: impl Fn() + Send + 'static) -> notify::Result<DirWatcher> {
+        let (tx, rx) = mpsc::channel::<()>();
+        let mut watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
+            use notify::event::{EventKind, ModifyKind};
+            if let Ok(ev) = res {
+                if matches!(ev.kind, EventKind::Create(_) | EventKind::Remove(_) | EventKind::Modify(ModifyKind::Name(_))) {
+                    let _ = tx.send(());
+                }
+            }
+        })?;
+        watcher.watch(dir, RecursiveMode::NonRecursive)?;
+        spawn_debounced(rx, quiet, on_change)?;
+        Ok(DirWatcher { _watcher: watcher })
+    }
+}
+
 /// Watches the directories containing `path` (and its symlink target) so that
 /// atomic saves (rename over the file), deletes and moves are all seen.
 pub struct FileWatcher {
@@ -91,24 +138,7 @@ impl FileWatcher {
             }
         }
 
-        std::thread::Builder::new().name("ghostmd-watch".into()).spawn(move || {
-            let mut deb = Debouncer::new(quiet);
-            loop {
-                let got = match deb.deadline() {
-                    Some(d) => rx.recv_timeout(d.saturating_duration_since(Instant::now())),
-                    None => rx.recv().map_err(|_| RecvTimeoutError::Disconnected),
-                };
-                match got {
-                    Ok(()) => deb.event(Instant::now()),
-                    Err(RecvTimeoutError::Timeout) => {
-                        if deb.fire(Instant::now()) {
-                            on_change();
-                        }
-                    }
-                    Err(RecvTimeoutError::Disconnected) => break,
-                }
-            }
-        })?;
+        spawn_debounced(rx, quiet, on_change)?;
         Ok(FileWatcher { _watcher: watcher })
     }
 }
@@ -131,6 +161,28 @@ mod tests {
         assert!(d.fire(t0 + Duration::from_millis(220)));
         assert!(!d.fire(t0 + Duration::from_millis(500)), "fires once per burst");
         assert_eq!(d.deadline(), None);
+    }
+
+    #[test]
+    fn dir_watcher_sees_adds_removes_and_renames_once_per_burst() {
+        let d = tmpdir("dir");
+        let (tx, rx) = mpsc::channel();
+        let _w = DirWatcher::new(&d, Duration::from_millis(120), move || {
+            let _ = tx.send(());
+        })
+        .unwrap();
+        for i in 0..4 {
+            fs::write(d.join(format!("n{i}.md")), "x").unwrap();
+        }
+        assert!(rx.recv_timeout(Duration::from_secs(1)).is_ok(), "create seen");
+        assert!(rx.recv_timeout(Duration::from_millis(400)).is_err(), "one callback per burst");
+        fs::write(d.join("n0.md"), "changed content").unwrap();
+        assert!(rx.recv_timeout(Duration::from_millis(400)).is_err(), "content changes are not listing changes");
+        fs::rename(d.join("n1.md"), d.join("m1.md")).unwrap();
+        assert!(rx.recv_timeout(Duration::from_secs(1)).is_ok(), "rename seen");
+        fs::remove_file(d.join("n2.md")).unwrap();
+        assert!(rx.recv_timeout(Duration::from_secs(1)).is_ok(), "remove seen");
+        fs::remove_dir_all(&d).unwrap();
     }
 
     fn tmpdir(name: &str) -> std::path::PathBuf {

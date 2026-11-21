@@ -23,6 +23,7 @@ pub struct Live {
     state: RefCell<State>,
     state_path: Option<PathBuf>,
     writer: Option<Writer>,
+    on_config: RefCell<Option<Rc<dyn Fn(&Config)>>>,
 }
 
 impl Live {
@@ -38,15 +39,20 @@ impl Live {
             state: RefCell::new(st),
             state_path,
             writer,
+            on_config: RefCell::new(None),
         });
         live.state.borrow_mut().zoom_delta = delta;
         live.apply();
         live
     }
 
-    #[cfg(test)]
     pub fn config(&self) -> Config {
         self.cfg.borrow().clone()
+    }
+
+    /// Called with the new config after every reload (e.g. for `show_hidden`).
+    pub fn on_config(&self, f: impl Fn(&Config) + 'static) {
+        *self.on_config.borrow_mut() = Some(Rc::new(f));
     }
 
     pub fn state(&self) -> State {
@@ -129,6 +135,8 @@ impl Live {
             });
         }
         self.apply();
+        let hook = self.on_config.borrow().clone();
+        if let Some(h) = hook { h(&self.cfg.borrow()); }
     }
 }
 
