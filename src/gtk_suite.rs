@@ -1,0 +1,15 @@
+//! All tests that need GTK run inside this one test: GTK may only be used from
+//! the thread that initialised it, and cargo runs each test on its own thread.
+
+#[test]
+fn gtk_suite() {
+    if gtk4::init().is_err() {
+        eprintln!("no display, skipping GTK tests");
+        return;
+    }
+    sourceview5::init();
+    crate::pane::tests::edit_save_conflict_flow();
+    crate::pane::tests::external_change_flow();
+    crate::pane::tests::watcher_roundtrip();
+    crate::pane::tests::scroll_mapping();
+}

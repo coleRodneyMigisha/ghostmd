@@ -130,3 +130,13 @@ RSS 64 MB is under the 120 MB target. PSS and GPU memory not measured (smem not 
 
 ### Not verified by hand
 Key bindings and dialogs (Ctrl+O/S/E/Q, unsaved prompt, conflict dialog) were not driven interactively; save/conflict logic is covered by `cargo test` (unit tests plus a GTK pane test: edit, save, CRLF kept, external change refused). IME, clipboard, undo/redo feel, scroll smoothness, 125% scaling, and X11 were not tested. The look was checked only from offscreen PNG renders (`GHOSTMD_SHOT=path ghostmd --measure file.md`).
+
+## 8. Session 2 measurements
+
+### Long document (M2), 5,004-line file (715 sections of heading, paragraph with link/bold/code, two bullets)
+Release build, cairo. Load average 4.7 to 5.7 on 4 cores at the time (the machine was shared); numbers are inflated by that.
+Reading mode render (`GHOSTMD_TIMING=1`): 133 to 140 ms for 2,861 buffer lines (three runs). `--measure` window map / first paint: 5k file read mode 430-590 ms / 650-870 ms; tiny file 313 ms / 517 ms; 5k file edit mode 538 ms / 686 ms. So the 5,000-line file adds roughly 150 to 200 ms; the window opens and paints, no freeze. Method: `./target/release/ghostmd --measure file.md`.
+
+### Watcher (M3)
+`pane::tests::watcher_roundtrip`: external write to first buffer reload through the real notify thread, async channel and GTK main loop: 179 ms (debug build, load about 3.7). Debounce 150 ms. Requirement was under 1 s.
+Scroll mapping test (`pane::tests::scroll_mapping`, real window, 4,900-line file): read-mode scroll to source line 3000 settled exactly after about 1.0 to 1.1 s (the lazy layout validation, debug build); toggling to edit mode and back, and reload, kept the top line exactly (within 0 lines in all three runs).

@@ -15,3 +15,11 @@ window.ghostmd textview text selection { background-color: #2f3b4a; color: #ffff
 }
 .statusline .dirty { color: #e0af68; }
 .statusline .mode { color: #7fb4ca; }
+.statusline .msg { color: #e0af68; }
+.reloadbar {
+  background-color: #2a2417;
+  color: #e0af68;
+  font-family: "JetBrains Mono", monospace;
+  font-size: 10pt;
+  padding: 4px 12px;
+}

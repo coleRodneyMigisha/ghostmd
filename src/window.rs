@@ -27,6 +27,12 @@ pub fn build(app: &Application, file: Option<PathBuf>, edit: bool) -> Applicatio
     if edit { pane.toggle_mode(); }
     update_title(&win, &pane);
 
+    // Re-check the file when the window regains focus (D-012).
+    {
+        let p = pane.clone();
+        win.connect_is_active_notify(move |w| if w.is_active() { p.check_disk() });
+    }
+
     action(&win, app, "toggle", "<Control>e", {
         let (p, w) = (pane.clone(), win.clone());
         move || { p.toggle_mode(); update_title(&w, &p); }
@@ -174,6 +180,12 @@ fn save(win: &ApplicationWindow, pane: &Rc<Pane>, force: bool, done: impl FnOnce
                     _ => { ask(&w, "Save failed", "Could not write the file.", &["OK"], |_| {}); done(false) }
                 }
             });
+        }
+        SaveOutcome::Missing => {
+            let (w, p) = (win.clone(), pane.clone());
+            ask(win, "File no longer exists",
+                "It was deleted or moved. Recreate it at the old path with the current text?",
+                &["Cancel", "Recreate"], move |i| if i == 1 { save(&w, &p, true, done) } else { done(false) });
         }
         SaveOutcome::Conflict => {
             let (w, p) = (win.clone(), pane.clone());

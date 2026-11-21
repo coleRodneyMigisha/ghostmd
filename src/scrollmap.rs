@@ -9,10 +9,6 @@ pub struct ScrollMap {
 }
 
 impl ScrollMap {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
     /// Add an anchor. Ignored unless both coordinates are non-decreasing and
     /// at least one advances, so the map stays monotonic.
     pub fn push(&mut self, src: u32, buf: u32) {
@@ -75,7 +71,7 @@ mod tests {
     use super::*;
 
     fn map() -> ScrollMap {
-        let mut m = ScrollMap::new();
+        let mut m = ScrollMap::default();
         // heading at src 0 -> buf 0; paragraph src 2..4 -> buf 2..3; code src 6..16 -> buf 5..15
         for (s, b) in [(0, 0), (2, 2), (4, 3), (6, 5), (16, 15), (18, 17)] {
             m.push(s, b);
@@ -118,10 +114,10 @@ mod tests {
 
     #[test]
     fn empty_map_is_identity_and_non_monotonic_ignored() {
-        let e = ScrollMap::new();
+        let e = ScrollMap::default();
         assert_eq!(e.to_buf(7), 7);
         assert_eq!(e.to_src(7), 7);
-        let mut m = ScrollMap::new();
+        let mut m = ScrollMap::default();
         m.push(5, 5);
         m.push(3, 9); // goes backwards in src: ignored
         m.push(8, 2); // goes backwards in buf: ignored

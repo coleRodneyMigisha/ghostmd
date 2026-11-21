@@ -1,0 +1,176 @@
+//! File watching: `notify` events on a background thread, debounced, then a
+//! plain callback. The callback runs on the watcher thread; GTK code must only
+//! forward a message to the main loop (see `Pane::arm_watcher`).
+
+use notify::{RecursiveMode, Watcher};
+use std::ffi::OsString;
+use std::path::Path;
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::time::{Duration, Instant};
+
+/// Coalesces bursts of events into one firing after a quiet period.
+#[derive(Debug)]
+pub struct Debouncer {
+    quiet: Duration,
+    last: Option<Instant>,
+}
+
+impl Debouncer {
+    pub fn new(quiet: Duration) -> Self {
+        Debouncer { quiet, last: None }
+    }
+
+    pub fn event(&mut self, now: Instant) {
+        self.last = Some(now);
+    }
+
+    /// When the pending burst will be ready, if there is one.
+    pub fn deadline(&self) -> Option<Instant> {
+        self.last.map(|t| t + self.quiet)
+    }
+
+    /// True once, when a pending burst has been quiet long enough.
+    pub fn fire(&mut self, now: Instant) -> bool {
+        match self.deadline() {
+            Some(d) if now >= d => {
+                self.last = None;
+                true
+            }
+            _ => false,
+        }
+    }
+}
+
+/// Watches the directories containing `path` (and its symlink target) so that
+/// atomic saves (rename over the file), deletes and moves are all seen.
+pub struct FileWatcher {
+    _watcher: notify::RecommendedWatcher,
+}
+
+impl FileWatcher {
+    pub fn new(path: &Path, quiet: Duration, on_change: impl Fn() + Send + 'static) -> notify::Result<FileWatcher> {
+        let mut names: Vec<OsString> = Vec::new();
+        let mut dirs = Vec::new();
+        let mut add = |p: &Path| {
+            if let Some(n) = p.file_name() {
+                names.push(n.to_os_string());
+            }
+            let d = p.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
+            let d = d.to_path_buf();
+            if !dirs.contains(&d) {
+                dirs.push(d);
+            }
+        };
+        add(path);
+        if let Ok(real) = std::fs::canonicalize(path) {
+            add(&real);
+        }
+
+        let (tx, rx) = mpsc::channel::<()>();
+        let mut watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
+            if let Ok(ev) = res {
+                if matches!(ev.kind, notify::EventKind::Access(_)) {
+                    return;
+                }
+                if ev.paths.iter().any(|p| p.file_name().is_some_and(|n| names.iter().any(|m| m == n))) {
+                    let _ = tx.send(());
+                }
+            }
+        })?;
+        let mut armed = 0;
+        let mut last_err = None;
+        for d in &dirs {
+            match watcher.watch(d, RecursiveMode::NonRecursive) {
+                Ok(()) => armed += 1,
+                Err(e) => last_err = Some(e),
+            }
+        }
+        if armed == 0 {
+            if let Some(e) = last_err {
+                return Err(e);
+            }
+        }
+
+        std::thread::Builder::new().name("ghostmd-watch".into()).spawn(move || {
+            let mut deb = Debouncer::new(quiet);
+            loop {
+                let got = match deb.deadline() {
+                    Some(d) => rx.recv_timeout(d.saturating_duration_since(Instant::now())),
+                    None => rx.recv().map_err(|_| RecvTimeoutError::Disconnected),
+                };
+                match got {
+                    Ok(()) => deb.event(Instant::now()),
+                    Err(RecvTimeoutError::Timeout) => {
+                        if deb.fire(Instant::now()) {
+                            on_change();
+                        }
+                    }
+                    Err(RecvTimeoutError::Disconnected) => break,
+                }
+            }
+        })?;
+        Ok(FileWatcher { _watcher: watcher })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn debouncer_coalesces_a_burst() {
+        let t0 = Instant::now();
+        let mut d = Debouncer::new(Duration::from_millis(100));
+        assert!(!d.fire(t0));
+        d.event(t0);
+        d.event(t0 + Duration::from_millis(60));
+        d.event(t0 + Duration::from_millis(120));
+        assert!(!d.fire(t0 + Duration::from_millis(200)), "still inside the quiet window");
+        assert_eq!(d.deadline(), Some(t0 + Duration::from_millis(220)));
+        assert!(d.fire(t0 + Duration::from_millis(220)));
+        assert!(!d.fire(t0 + Duration::from_millis(500)), "fires once per burst");
+        assert_eq!(d.deadline(), None);
+    }
+
+    fn tmpdir(name: &str) -> std::path::PathBuf {
+        let d = std::env::temp_dir().join(format!("ghostmd-watch-{}-{name}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn real_events_are_debounced_and_filtered() {
+        let d = tmpdir("real");
+        let f = d.join("a.md");
+        fs::write(&f, "x").unwrap();
+        let (tx, rx) = mpsc::channel();
+        let _w = FileWatcher::new(&f, Duration::from_millis(150), move || {
+            let _ = tx.send(Instant::now());
+        })
+        .unwrap();
+
+        // unrelated file: no callback
+        fs::write(d.join("other.md"), "y").unwrap();
+        assert!(rx.recv_timeout(Duration::from_millis(500)).is_err());
+
+        // a burst of writes: exactly one callback, within a second
+        let start = Instant::now();
+        for i in 0..5 {
+            fs::write(&f, format!("v{i}")).unwrap();
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let fired = rx.recv_timeout(Duration::from_secs(1)).expect("callback within 1 s");
+        assert!(fired.duration_since(start) < Duration::from_secs(1));
+        assert!(rx.recv_timeout(Duration::from_millis(400)).is_err(), "burst gave one callback");
+
+        // delete and atomic-style replace are seen too
+        fs::remove_file(&f).unwrap();
+        assert!(rx.recv_timeout(Duration::from_secs(1)).is_ok(), "delete seen");
+        fs::write(d.join("tmp"), "z").unwrap();
+        fs::rename(d.join("tmp"), &f).unwrap();
+        assert!(rx.recv_timeout(Duration::from_secs(1)).is_ok(), "rename-over seen");
+        fs::remove_dir_all(&d).unwrap();
+    }
+}

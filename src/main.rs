@@ -1,11 +1,15 @@
 mod document;
+#[cfg(test)]
+mod gtk_suite;
 mod links;
 mod pane;
+mod reconcile;
 mod render;
 mod save;
 mod scrollmap;
 mod shot;
 mod style;
+mod watch;
 mod window;
 
 use gtk4::prelude::*;
