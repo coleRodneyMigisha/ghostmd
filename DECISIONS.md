@@ -1,0 +1,69 @@
+# ghostmd — Architectural Decisions
+
+Status values: **Proposed** (needs your approval), **Provisional** (go unless you object), **Open**.
+Verified facts are tagged [V]; assumptions [A]. Evidence is in RESEARCH.md.
+
+## D-001 — Toolkit: GTK4 + GtkSourceView 5 (Provisional, needs approval)
+
+**Choice:** Native GTK4 with GtkSourceView 5 for the editor.
+**Why:** The brief says to reuse a mature editing component. GtkSourceView gives undo/redo, selection, clipboard, IME, bidirectional text, accessibility and large-file handling. The runtime libraries are already installed (GTK 4.22.4, GtkSourceView 5.18.0) [V], so the app adds little new shared memory beyond what the desktop already loads.
+**Rejected:** a custom text engine (see D-002).
+**Cost:** GTK4 has its own startup cost; the 300 ms target is unverified.
+
+## D-002 — Reject custom rendering stack (winit + cosmic-text + glyphon/wgpu) (Provisional)
+
+**Why:** cosmic-text provides an `Editor` with cursor, selection and undo, and iced wraps it, but IME and accessibility are the usual gaps in this ecosystem; a related project built on it lists "no IME" and "no accessibility" [V, other project, not iced itself]. We would also build split panes, scrolling, selection in the read view and text widgets ourselves. The brief explicitly prefers reuse over weeks of editor work. wgpu is also excluded by the no-GPU requirement unless measured to help.
+**Revisit if:** GTK startup or memory fail the targets by a wide margin in Spike A.
+
+## D-003 — Language: Rust (Needs approval)
+
+**Why:** Low memory, fast startup, safe threads for background indexing, good gtk4-rs bindings (`sourceview5` crate 0.11.0 reported [V, unconfirmed on crates.io]). Rust is not installed yet [V]; costs disk and one-time setup.
+**Alternative:** Python + PyGObject (`python3-gi`, `gir1.2-gtksource-5` available [V]). Quicker to prototype, but heavier at runtime and weaker on the startup target. Retained as a fallback for throwaway spikes only.
+
+## D-004 — Rendering backend: default to GTK's Cairo renderer; test ngl (Provisional)
+
+**Why:** No dedicated GPU. Cairo is the software renderer. Community reports are mixed, and no authoritative benchmark was found [V search; anecdotal]. GTK's old `gl` renderer is deprecated and removed, Vulkan is the weakest choice without a GPU [anecdotal]. Spike A measures cairo vs ngl on this laptop, and we pick on data. Set via `GSK_RENDERER` for tests; the app can set it in `main` if cairo wins.
+
+## D-005 — Markdown parser: pulldown-cmark (Provisional)
+
+**Why:** MIT licensed [V], CommonMark with tables, task lists, footnotes via options, streaming events, offsets available for source-line mapping. Lightweight and widely used.
+
+## D-006 — Reading mode is a separate read-only view built from parser events (Needs approval)
+
+**Choice:** `GtkTextView` with tags and anchors for rich pieces.
+**Why:** Cheap, selectable, same family of widget as the editor, no web engine. **Rejected:** WebKitGTK (`libwebkitgtk-6.0-dev` exists [V]) — a full browser engine is contrary to the footprint goals [A, not measured].
+**Known weakness:** tables and images (R1 in BUILD_PLAN). Spike B decides the mechanism (D-009).
+
+## D-007 — Split panes: tree of GtkPaned, each leaf a Pane object (Provisional)
+
+**Why:** Native resizable dividers, nesting gives vertical and horizontal splits and more than two panes. Each Pane owns its document reference, scroll, and mode, so reading in one and editing in another is natural. Cap pane count (suggest 6) for usability. Two panes viewing the same file share one buffer.
+
+## D-008 — Navigator: internal command interpreter, no shell (Provisional, matches your preference)
+
+**Why:** Fixed command set (`pwd ls cd scan find grep open clear`) is a small parser plus functions over the same index API the library uses. No pty, no subprocess, no arbitrary command execution, so there is no injection surface and no extra memory for a terminal emulator. A real embedded terminal (VTE is in the Ubuntu archive; `libvte-2-91-gtk4-dev` had no candidate in the check, so GTK4 VTE availability is unverified [V]) would add a shell process, a pty and a much larger security surface for little benefit here. Integration with panes is also direct for the interpreter.
+**Revisit if:** you later want arbitrary shell commands; then add an opt-in VTE panel as a separate decision.
+
+## D-009 — Tables and images in the read view (Open, decided by Spike B)
+
+Candidates: (a) monospace-aligned text tables inside the text buffer; (b) `GtkTextChildAnchor` containing a `GtkGrid`; images via anchored `GtkPicture` scaled to pane width. Prefer (a) for tables if good enough since it is cheapest in memory; images need (b)-style anchors.
+
+## D-010 — Rust installation source (Open)
+
+apt `rustc`/`cargo` 1.93.1 [V candidate] vs `rustup`. Default apt; switch if a crate requires newer.
+
+## D-011 — Index storage: decide at M5 by measurement (Open)
+
+**Starting position:** SQLite is justified only for content search and incremental updates. FTS5 works with the system SQLite 3.46.1 [V via Python]. Simpler alternative: in-memory file list built by a background walk plus on-demand content scan of indexed files with a cached (path, mtime, size) table. If a library of a few thousand files can be content-searched in well under a second without a database, skip SQLite. Measure on `~/Documents`, `~/Desktop`, `~/Code` with real file counts first.
+**Index rules (fixed regardless of storage):** user-chosen roots only; do not follow symlinks leaving a root; skip other filesystems/mounts; default ignores `node_modules`, `.git`, `target`, `build`, `dist`, `venv`, `.venv`, `__pycache__`, caches; read-only access to indexed files; store index under `~/.local/share/ghostmd/` or XDG equivalent, never inside user directories.
+
+## D-012 — File safety (Provisional)
+
+Atomic save: write temp file in the same directory, fsync, copy permissions, rename over target. If the target is a symlink, resolve and write to the real target. On save compare mtime/size/inode against what was loaded; if changed, refuse and offer reload / save as / overwrite explicitly. Preserve line endings and trailing newline; only accept valid UTF-8 on open in v1 and open non-UTF-8 read-only with a warning rather than corrupting it. Watch open files with `notify`, but debounce and re-check on focus.
+
+## D-013 — Scope guard (Provisional)
+
+No plugins, graph, sync, collaboration, AI, general code editing, or default shell. Any addition needs a new decision entry here.
+
+## D-014 — Config (Provisional)
+
+TOML via `serde` in `~/.config/ghostmd/config.toml`. Deferred to M7; not on Saturday.
