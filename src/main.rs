@@ -3,12 +3,15 @@ mod document;
 mod gtk_suite;
 mod cli;
 mod config;
+mod contrast;
+mod ghostty;
 mod links;
 mod live_config;
 mod pane;
 mod reconcile;
 mod render;
 mod save;
+mod scheme;
 mod scrollmap;
 mod shot;
 #[cfg(test)]

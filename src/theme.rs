@@ -43,15 +43,11 @@ pub fn is_hex_color(s: &str) -> bool {
 }
 
 impl Theme {
+    /// The built-in dark theme: the owner's Ghostty theme "Synthwave" (D-028).
     pub fn dark() -> Theme {
-        let s = |x: &str| x.to_string();
-        Theme {
-            dark: true,
-            background: s("#14161a"), foreground: s("#d4d7dc"), accent: s("#7fb4ca"),
-            heading: s("#7fb4ca"), link: s("#7aa2f7"), code: s("#e0af68"), code_background: s("#1f2329"),
-            block: s("#c8ccd2"), block_background: s("#1a1d22"), quote: s("#8a8f98"), rule: s("#3a3f47"),
-            marker: s("#7fb4ca"), status_background: s("#101216"), status_foreground: s("#8a8f98"),
-            selection_background: s("#2f3b4a"), selection_foreground: s("#ffffff"), warning: s("#e0af68"),
+        match crate::ghostty::GhosttyTheme::synthwave().to_theme() {
+            Ok((t, _)) => t,
+            Err(_) => unreachable!("the built-in Synthwave text always maps"),
         }
     }
 
@@ -68,7 +64,7 @@ impl Theme {
     }
 
     pub fn from_config(cfg: &Config) -> Theme {
-        let mut t = if cfg.theme.is_dark() { Theme::dark() } else { Theme::light() };
+        let mut t = if cfg.theme.is_dark() { cfg.dark_base.clone().unwrap_or_else(Theme::dark) } else { Theme::light() };
         t.overlay(&cfg.colors);
         t
     }
@@ -95,6 +91,7 @@ window.ghostmd headerbar button {{ color: {sfg}; }}
   font-family: "{family}", monospace;
   font-size: {ssize}pt;
   padding: 3px 12px;
+  border-top: 1px solid {rule};
 }}
 .statusline .mode {{ color: {accent}; }}
 .statusline .msg {{ color: {warn}; }}
@@ -109,7 +106,7 @@ window.ghostmd headerbar button {{ color: {sfg}; }}
 "#,
             bg = self.background, fg = self.foreground, accent = self.accent,
             selbg = self.selection_background, selfg = self.selection_foreground,
-            sbg = self.status_background, sfg = self.status_foreground, warn = self.warning,
+            rule = self.rule, sbg = self.status_background, sfg = self.status_foreground, warn = self.warning,
             size = cfg.font_size, ssize = (cfg.font_size * 10.0 / 13.0).max(6.0),
             lh = cfg.line_height, px = cfg.padding,
         )
@@ -151,6 +148,6 @@ mod tests {
         assert!(css.contains("font-size: 15pt"));
         assert!(css.contains("line-height: 1.6"));
         assert!(css.contains("padding: 12px 24px"));
-        assert!(css.contains("#14161a"));
+        assert!(css.contains(&Theme::dark().background));
     }
 }

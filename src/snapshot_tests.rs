@@ -123,6 +123,11 @@ pub(crate) fn theme_snapshots() {
     live_config::start_at(&e.pane, cfg_path.clone());
     let (dark, light) = (Theme::dark(), Theme::light());
     e.wait_theme(&dark);
+    {
+        use sourceview5::prelude::StyleSchemeExt;
+        let id = e.pane.buffer.style_scheme().map(|s| s.id().to_string());
+        assert_eq!(id.as_deref(), Some("ghostmd-dark"), "editor uses the generated dark scheme");
+    }
     spin(500);
     e.pixels("dark-read.png", &dark.background, &dark.status_background);
     e.pane.toggle_mode();

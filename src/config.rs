@@ -1,7 +1,8 @@
 //! User configuration: TOML at `$XDG_CONFIG_HOME/ghostmd/config.toml`.
 //! Parsing and validation are pure; `load` also writes the default file once.
 
-use crate::theme::Colors;
+use crate::ghostty;
+use crate::theme::{Colors, Theme};
 use serde::Deserialize;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -32,6 +33,17 @@ pub struct Config {
     pub padding: u32,
     pub cursor_blink: bool,
     pub colors: Colors,
+    /// Ghostty theme to take the dark colours from: a theme name, or "none" to
+    /// ignore Ghostty completely. Unset: use the theme named in Ghostty's own config.
+    pub ghostty_theme: Option<String>,
+    /// Show hidden files and folders in the side panel.
+    pub show_hidden: bool,
+    /// True when `font_size` came from this file (not the default or the Ghostty hint).
+    #[serde(skip)]
+    pub font_size_explicit: bool,
+    /// Dark theme derived from Ghostty at load time (None: built-in Synthwave).
+    #[serde(skip)]
+    pub dark_base: Option<Theme>,
 }
 
 impl Default for Config {
@@ -44,6 +56,10 @@ impl Default for Config {
             padding: 16,
             cursor_blink: false,
             colors: Colors::default(),
+            ghostty_theme: None,
+            show_hidden: false,
+            font_size_explicit: false,
+            dark_base: None,
         }
     }
 }
@@ -54,8 +70,10 @@ pub const DEFAULT_TOML: &str = r##"# ghostmd configuration. Saved changes are ap
 # Font used everywhere (editor, reader, status line). Falls back to "monospace".
 font_family = "JetBrains Mono"
 
-# Size in points, 6 to 72.
-font_size = 13.0
+# Size in points, 6 to 72 (default 13). If this line is absent, the font-size of
+# your Ghostty config is used when it has one. Ctrl+plus / Ctrl+minus zoom on top of
+# this; the zoom is kept in the state file, not here.
+# font_size = 13.0
 
 # "dark" (default) or "light".
 theme = "dark"
@@ -68,6 +86,14 @@ padding = 16
 
 # Blinking text cursor. Off by default: a steady cursor needs no idle redraws.
 cursor_blink = false
+
+# Take the dark colours from a Ghostty theme: a theme name such as "Synthwave", or
+# "none" to ignore Ghostty. Unset: the theme named in ~/.config/ghostty/config*, or
+# the built-in Synthwave colours. Light Ghostty themes are ignored.
+# ghostty_theme = "Synthwave"
+
+# Show hidden files and folders in the side panel (Ctrl+B).
+show_hidden = false
 
 # Colour overrides, "#rgb" or "#rrggbb". Uncomment to change a colour of the chosen theme.
 [colors]
@@ -93,7 +119,8 @@ cursor_blink = false
 impl Config {
     /// Parse and validate. Any problem is an error message; the caller falls back to defaults.
     pub fn parse(text: &str) -> Result<Config, String> {
-        let cfg: Config = toml::from_str(text).map_err(|e| e.to_string().trim().replace('\n', " | "))?;
+        let mut cfg: Config = toml::from_str(text).map_err(|e| e.to_string().trim().replace('\n', " | "))?;
+        cfg.font_size_explicit = text.parse::<toml::Table>().is_ok_and(|t| t.contains_key("font_size"));
         cfg.validate()?;
         Ok(cfg)
     }
@@ -146,25 +173,48 @@ pub struct Loaded {
     pub error: Option<String>,
     /// True when the default file was written just now.
     pub created: bool,
+    /// Something about the Ghostty lookup the owner should hear about.
+    pub note: Option<String>,
+}
+
+/// Fill in what comes from Ghostty (D-028): the dark colours, and the font size
+/// when the file does not set one.
+fn with_ghostty(mut config: Config, src: &ghostty::Source) -> (Config, Option<String>) {
+    let r = ghostty::resolve(src, config.ghostty_theme.as_deref());
+    config.dark_base = r.theme;
+    if !config.font_size_explicit {
+        if let Some(s) = r.font_size {
+            config.font_size = s;
+        }
+    }
+    (config, r.note)
 }
 
 /// Read the config, writing the commented default first if the file is missing.
 pub fn load(path: &Path) -> Loaded {
-    let fallback = |error: String| Loaded { config: Config::default(), error: Some(error), created: false };
+    load_with(path, &ghostty::Source::from_env())
+}
+
+pub fn load_with(path: &Path, src: &ghostty::Source) -> Loaded {
+    let done = |config: Config, error: Option<String>, created: bool| {
+        let (config, note) = with_ghostty(config, src);
+        Loaded { config, error, created, note }
+    };
+    let fallback = |error: String| done(Config::default(), Some(error), false);
     if !path.exists() {
         let made = path
             .parent()
             .map_or(Ok(()), fs::create_dir_all)
             .and_then(|_| fs::write(path, DEFAULT_TOML));
         return match made {
-            Ok(()) => Loaded { config: Config::default(), error: None, created: true },
+            Ok(()) => done(Config::default(), None, true),
             Err(e) => fallback(format!("cannot write default config {}: {e}", path.display())),
         };
     }
     match fs::read_to_string(path) {
         Err(e) => fallback(format!("cannot read config: {e}")),
         Ok(text) => match Config::parse(&text) {
-            Ok(config) => Loaded { config, error: None, created: false },
+            Ok(config) => done(config, None, false),
             Err(e) => fallback(format!("config error: {e}")),
         },
     }
@@ -187,6 +237,42 @@ mod tests {
         assert_eq!(c.font_size, 16.0);
         assert_eq!(c.font_family, "JetBrains Mono");
         assert_eq!(c.colors.link.as_deref(), Some("#abc"));
+        assert!(c.font_size_explicit);
+        assert!(!Config::parse("theme = \"dark\"").unwrap().font_size_explicit);
+        assert!(!Config::parse(DEFAULT_TOML).unwrap().font_size_explicit);
+    }
+
+    #[test]
+    fn ghostty_theme_and_font_hint_are_applied_only_when_allowed() {
+        let d = std::env::temp_dir().join(format!("ghostmd-cfg-gh-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(d.join("gh")).unwrap();
+        fs::write(d.join("gh/config.ghostty"), "theme = Night\nfont-size = 10\n").unwrap();
+        fs::write(d.join("gh/Night"), "background = #101018\nforeground = #eeeeee\n").unwrap();
+        let src = ghostty::Source { user_dir: Some(d.join("gh")), theme_dirs: vec![d.join("gh")] };
+        let p = d.join("config.toml");
+
+        fs::write(&p, "").unwrap();
+        let l = load_with(&p, &src);
+        assert_eq!(l.config.font_size, 10.0, "hint used when font_size is absent");
+        assert_eq!(l.config.dark_base.as_ref().unwrap().background, "#101018");
+        assert_eq!(Theme::from_config(&l.config).background, "#101018");
+
+        fs::write(&p, "font_size = 13\ntheme = \"light\"\n").unwrap();
+        let l = load_with(&p, &src);
+        assert_eq!(l.config.font_size, 13.0, "explicit size wins");
+        assert_eq!(Theme::from_config(&l.config), Theme::light(), "light theme untouched");
+
+        fs::write(&p, "ghostty_theme = \"none\"\n").unwrap();
+        let l = load_with(&p, &src);
+        assert!(l.config.dark_base.is_none() && l.config.font_size == 13.0);
+        fs::write(&p, "ghostty_theme = \"Missing\"\n").unwrap();
+        let l = load_with(&p, &src);
+        assert!(l.note.is_some() && Theme::from_config(&l.config) == Theme::dark());
+        fs::write(&p, "theme = [").unwrap();
+        let l = load_with(&p, &src);
+        assert!(l.error.is_some() && l.config.dark_base.is_some(), "errors still get the Ghostty colours");
+        fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]

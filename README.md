@@ -46,12 +46,22 @@ If the file changes on disk: a clean buffer reloads by itself within about a sec
 | Key | Default | Meaning |
 |---|---|---|
 | `font_family` | `"JetBrains Mono"` | font for everything; falls back to `monospace` |
-| `font_size` | `13.0` | points, 6 to 72 |
+| `font_size` | `13.0` | points, 6 to 72; if the key is absent the `font-size` of your Ghostty config is used when it has one |
 | `theme` | `"dark"` | `"dark"` or `"light"` |
 | `line_height` | `1.3` | multiple of the font size, 0.8 to 3.0 |
 | `padding` | `16` | horizontal padding in pixels (vertical is half), 0 to 200 |
 | `cursor_blink` | `false` | blinking cursor |
+| `ghostty_theme` | unset | name of a Ghostty theme to take the dark colours from; `"none"` ignores Ghostty |
 | `[colors]` | none | optional `#rgb` / `#rrggbb` overrides: `background foreground accent heading link code code_background block block_background quote rule marker status_background status_foreground selection_background selection_foreground warning` |
+
+## Theme
+
+The dark theme uses the colours of the author's Ghostty theme, Synthwave (black background, `#dad9c7` text, pink headings, cyan links and cursor, orange bullets, yellow inline code, muted `#7f7094` quotes, blue rules). The editor gets a matching GtkSourceView scheme, generated from the theme colours and written to `~/.cache/ghostmd/styles/ghostmd-dark.xml`.
+
+At start (and on each config reload) ghostmd reads `~/.config/ghostty/config.ghostty` (or `config`) for `theme = NAME` (`light:A,dark:B` uses the dark one) and loads `NAME` from `~/.config/ghostty/themes/` or `/usr/share/ghostty/themes/`. Set `ghostty_theme = "Name"` in `config.toml` to choose another theme, or `"none"` to use the built-in Synthwave values. A missing, unreadable, oversized or light theme file falls back to the built-in colours. Small text that would fall under 4.5:1 contrast on its background is nudged towards white. `[colors]` overrides still win over everything. The light theme is unchanged.
+
+![dark, reading](assets/preview-dark-read.png)
+![dark, editing](assets/preview-dark-edit.png)
 
 ## Develop
 

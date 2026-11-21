@@ -39,10 +39,11 @@ pub struct Pane {
     watch_tx: async_channel::Sender<()>,
 }
 
-fn set_scheme(buffer: &sourceview5::Buffer, dark: bool) {
+fn set_scheme(buffer: &sourceview5::Buffer, th: &Theme) {
     let schemes = sourceview5::StyleSchemeManager::default();
-    let ids: [&str; 2] = if dark { ["Adwaita-dark", "classic-dark"] } else { ["Adwaita", "classic"] };
-    if let Some(s) = ids.iter().find_map(|id| schemes.scheme(id)) {
+    let found = if th.dark { crate::scheme::install(th) } else { None };
+    let ids: [&str; 2] = if th.dark { ["Adwaita-dark", "classic-dark"] } else { ["Adwaita", "classic"] };
+    if let Some(s) = found.or_else(|| ids.iter().find_map(|id| schemes.scheme(id))) {
         buffer.set_style_scheme(Some(&s));
     }
 }
@@ -64,7 +65,7 @@ impl Pane {
         if let Some(lang) = sourceview5::LanguageManager::default().language("markdown") {
             buffer.set_language(Some(&lang));
         }
-        set_scheme(&buffer, true);
+        set_scheme(&buffer, &Theme::dark());
         buffer.set_highlight_matching_brackets(false);
 
         let edit_view = sourceview5::View::with_buffer(&buffer);
@@ -215,7 +216,7 @@ impl Pane {
     /// Apply colours: read-view tags in place (no re-render needed) and the editor scheme.
     pub fn apply_theme(&self, th: &Theme) {
         render::install_tags(&self.read_view.buffer(), th);
-        set_scheme(&self.buffer, th.dark);
+        set_scheme(&self.buffer, th);
     }
 
     /// Computed text colour of the read view (what the CSS currently gives it).

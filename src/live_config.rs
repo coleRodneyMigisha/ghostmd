@@ -32,6 +32,8 @@ pub fn start_at(pane: &Rc<Pane>, path: PathBuf) -> Config {
     apply(pane, &loaded.config);
     if let Some(e) = &loaded.error {
         pane.message(&format!("{e} (using defaults)"));
+    } else if let Some(n) = &loaded.note {
+        pane.message(n);
     } else if loaded.created {
         pane.message(&format!("wrote default config to {}", path.display()));
     }
