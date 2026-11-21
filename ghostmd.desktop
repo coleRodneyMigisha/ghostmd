@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=ghostmd
+GenericName=Markdown Viewer and Editor
+Comment=A quiet, keyboard-first Markdown viewer and editor
+Exec=ghostmd %F
+Icon=ghostmd
+Terminal=false
+Categories=Utility;TextEditor;
+MimeType=text/markdown;text/x-markdown;
+Keywords=markdown;md;notes;
+StartupWMClass=dev.ghostmd.app

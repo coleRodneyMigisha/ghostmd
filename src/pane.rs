@@ -219,6 +219,7 @@ impl Pane {
     }
 
     /// Computed text colour of the read view (what the CSS currently gives it).
+    #[cfg(test)]
     pub(crate) fn read_color(&self) -> gtk4::gdk::RGBA {
         self.read_view.color()
     }
@@ -346,6 +347,9 @@ impl Pane {
         let mode = self.mode();
         self.scroll_target.set(Some((mode, line)));
         self.apply_scroll(mode, line);
+        if line == 0 {
+            return; // the top is exact; nothing to settle
+        }
         // Line heights are validated lazily, so positions far down are estimates
         // at first. Re-apply until the position stops moving (or the user scrolls).
         let weak = Rc::downgrade(self);

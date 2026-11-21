@@ -8,7 +8,7 @@ use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-pub fn build(app: &Application, file: Option<PathBuf>, edit: bool) -> ApplicationWindow {
+pub fn build(app: &Application, file: Option<PathBuf>, edit: bool, ignored: usize) -> ApplicationWindow {
     let win = ApplicationWindow::builder()
         .application(app)
         .default_width(900)
@@ -19,14 +19,23 @@ pub fn build(app: &Application, file: Option<PathBuf>, edit: bool) -> Applicatio
     let pane = Pane::new();
     win.set_child(Some(&pane.root));
     crate::live_config::start(&pane);
+    // (start-up note shown below, after the config message)
 
+    let mut note = None;
     if let Some(f) = file {
         if let Err(e) = pane.load(&f) {
             eprintln!("ghostmd: cannot open {}: {e}", f.display());
+            note = Some(format!("cannot open {}: {e}", f.display()));
         }
     }
     if edit { pane.toggle_mode(); }
     update_title(&win, &pane);
+    if ignored > 0 {
+        let what = if ignored == 1 { "file" } else { "files" };
+        note = Some(format!("opened the first file; ignored {ignored} other {what} (one document per window for now)"));
+    }
+
+    if let Some(n) = note { pane.message(&n); }
 
     // Re-check the file when the window regains focus (D-012).
     {

@@ -1,6 +1,7 @@
 mod document;
 #[cfg(test)]
 mod gtk_suite;
+mod cli;
 mod config;
 mod links;
 mod live_config;
@@ -30,10 +31,19 @@ fn main() -> glib::ExitCode {
         // SAFETY: single-threaded at this point, before GTK starts.
         unsafe { std::env::set_var("GSK_RENDERER", "cairo") };
     }
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    let measure = args.iter().any(|a| a == "--measure");
-    let edit = args.iter().any(|a| a == "--edit");
-    let file: Option<PathBuf> = args.iter().find(|a| !a.starts_with("--")).map(PathBuf::from);
+    let cli = cli::parse(std::env::args().skip(1));
+    if cli.version {
+        println!("ghostmd {}", env!("CARGO_PKG_VERSION"));
+        return glib::ExitCode::SUCCESS;
+    }
+    if cli.help {
+        print!("{}", cli::HELP);
+        return glib::ExitCode::SUCCESS;
+    }
+    let measure = cli.measure;
+    let edit = cli.edit;
+    let file: Option<PathBuf> = cli.files.first().cloned();
+    let ignored = cli.files.len().saturating_sub(1);
 
     let app = Application::builder()
         .application_id("dev.ghostmd.app")
@@ -41,7 +51,7 @@ fn main() -> glib::ExitCode {
         .build();
     app.connect_activate(move |app| {
         style::apply(&config::Config::default());
-        let win = window::build(app, file.clone(), edit);
+        let win = window::build(app, file.clone(), edit, ignored);
         if std::env::var_os("GHOSTMD_SHOT").is_some() {
             win.set_default_size(900, 1150);
         }
