@@ -33,7 +33,7 @@ pub struct Pane {
     pos_label: Label,
     read_stale: Cell<bool>,
     rendered: RefCell<Rendered>,
-    on_link: RefCell<Option<Rc<dyn Fn(Link)>>>,
+    on_link: Rc<RefCell<Option<Rc<dyn Fn(Link)>>>>,
     on_path: RefCell<Option<Rc<dyn Fn()>>>,
     pub(crate) msg_label: Label,
     reload_bar: GBox,
@@ -132,7 +132,7 @@ impl Pane {
         let pane = Rc::new(Pane {
             root, doc: RefCell::new(Document::empty()), buffer, edit_view, read_view, read_ov, look: Cell::new(CodeLook::default()), stack,
             path_label, mode_label, pos_label, read_stale: Cell::new(true),
-            rendered: RefCell::new(Rendered::default()), on_link: RefCell::new(None), on_path: RefCell::new(None),
+            rendered: RefCell::new(Rendered::default()), on_link: Rc::new(RefCell::new(None)), on_path: RefCell::new(None),
             msg_label, reload_bar, missing: Cell::new(false), msg_gen: Rc::new(Cell::new(0)),
             scroll_target: Cell::new(None), last_scroll: Cell::new(0.0),
             watcher: RefCell::new(None), watch_tx,
@@ -234,6 +234,16 @@ impl Pane {
             p.read_view.set_cursor_from_name(Some(if over { "pointer" } else { "text" }));
         });
         self.read_view.add_controller(motion);
+    }
+
+    /// Links inside a table label (`<a href>`) go to the same handler as the page's links.
+    fn wire_table_links(&self, label: &Label) {
+        let (h, base) = (self.on_link.clone(), self.base_dir());
+        label.connect_activate_link(move |_, uri| {
+            let h = h.borrow().clone();
+            if let Some(h) = h { h(links::resolve(base.as_deref(), uri)); }
+            glib::Propagation::Stop
+        });
     }
 
     /// Apply colours (read-view tags in place, editor scheme) and the code-panel look.
@@ -471,6 +481,9 @@ impl Pane {
             *self.rendered.borrow_mut() = render::render(&rb, &self.read_view, &text, base.as_deref(), self.look.get());
             self.read_ov.set_panels(self.rendered.borrow().panels.clone());
             self.read_ov.set_tables(std::mem::take(&mut self.rendered.borrow_mut().tables));
+            for label in std::mem::take(&mut self.rendered.borrow_mut().table_labels) {
+                self.wire_table_links(&label);
+            }
             if std::env::var_os("GHOSTMD_TIMING").is_some() {
                 eprintln!("render_ms={:.1} lines={} hl_ms={}", t.elapsed().as_secs_f64() * 1000.0, rb.line_count(), crate::highlight::take_spent_ms());
             }

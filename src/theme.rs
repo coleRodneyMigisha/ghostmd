@@ -129,6 +129,7 @@ window.ghostmd textview label.md-table {{
   padding: 0 0 6px 0;
 }}
 window.ghostmd textview label.md-table selection {{ background-color: {selbg}; color: {selfg}; }}
+window.ghostmd textview label.md-table link {{ color: {link}; }}
 .ghostmd-paned > separator {{ min-width: 1px; background: {rule}; }}
 .reloadbar {{
   background-color: {sbg};
@@ -141,7 +142,7 @@ window.ghostmd textview label.md-table selection {{ background-color: {selbg}; c
 "#,
             bg = self.background, fg = self.foreground, accent = self.accent,
             selbg = self.selection_background, selfg = self.selection_foreground,
-            rule = self.rule, quote = self.quote, heading = self.heading, cbg = self.code_background, sbg = self.status_background, sfg = self.status_foreground, warn = self.warning,
+            rule = self.rule, quote = self.quote, heading = self.heading, link = self.link, cbg = self.code_background, sbg = self.status_background, sfg = self.status_foreground, warn = self.warning,
             size = cfg.font_size, ssize = (cfg.font_size * 10.0 / 13.0).max(6.0),
             lh = cfg.line_height, px = cfg.padding,
         )

@@ -194,8 +194,10 @@ fn draw(view: &ReadView, o: &Overlay, snap: &gtk4::Snapshot) {
 /// box-drawn text, no frame, styled like the text around it (`.md-table` in the CSS).
 /// Vertical wheel movement goes to the page; Shift+wheel and sideways swipes scroll the
 /// table. Ctrl+wheel never arrives here (the window takes it first for the zoom).
-pub fn table_widget(text: &str, outer: &gtk4::TextView) -> gtk4::ScrolledWindow {
-    let label = gtk4::Label::builder().label(text).selectable(true).xalign(0.0).wrap(false).build();
+/// `markup` is Pango markup: the same text with `<a href>` around links and mentions.
+pub fn table_widget(markup: &str, outer: &gtk4::TextView) -> (gtk4::ScrolledWindow, gtk4::Label) {
+    let label = gtk4::Label::builder().selectable(true).xalign(0.0).wrap(false).build();
+    label.set_markup(markup);
     label.add_css_class("md-table");
     let sw = gtk4::ScrolledWindow::builder()
         .child(&label)
@@ -226,7 +228,7 @@ pub fn table_widget(text: &str, outer: &gtk4::TextView) -> gtk4::ScrolledWindow 
         glib::Propagation::Stop
     });
     sw.add_controller(wheel);
-    sw
+    (sw, label)
 }
 
 #[cfg(test)]
@@ -337,5 +339,39 @@ pub(crate) mod tests {
         spin(&|| sw.width_request() < before);
         assert!(sw.width_request() < before, "table width did not follow the window");
         win.close();
+    }
+
+    /// Run from `gtk_suite`: names of existing Markdown files become links in prose,
+    /// in inline code and in table cells; names of missing files stay plain text.
+    pub(crate) fn mention_flow() {
+        let d = std::env::temp_dir().join(format!("ghostmd-mentions-{}", std::process::id()));
+        std::fs::create_dir_all(d.join("sub")).unwrap();
+        std::fs::write(d.join("BUILD_PLAN.md"), "x").unwrap();
+        std::fs::write(d.join("sub/b.md"), "x").unwrap();
+        let doc = "See BUILD_PLAN.md and `sub/b.md` but not gone.md.\n\n\
+                   *in emph sub/b.md*\n\n\
+                   | file | what |\n|---|---|\n| `BUILD_PLAN.md` | [plan](sub/b.md) & gone.md |\n";
+        let buf = gtk4::TextBuffer::new(None);
+        render::install_tags(&buf, &Theme::dark());
+        let view = ReadView::new(&buf);
+        let tv: gtk4::TextView = view.clone().upcast();
+        let out = render::render(&buf, &tv, doc, Some(&d), CodeLook::default());
+        let text = buf.text(&buf.start_iter(), &buf.end_iter(), false).to_string();
+        let words: Vec<String> = out.links.iter()
+            .map(|l| buf.text(&buf.iter_at_offset(l.start), &buf.iter_at_offset(l.end), false).to_string()).collect();
+        assert_eq!(words, vec!["BUILD_PLAN.md", "sub/b.md", "sub/b.md"], "{text}");
+        assert!(out.links.iter().all(|l| l.dest == buf.text(&buf.iter_at_offset(l.start), &buf.iter_at_offset(l.end), false).as_str()));
+        assert!(text.contains("See BUILD_PLAN.md and sub/b.md but not gone.md."), "text unchanged: {text}");
+        let mention = buf.tag_table().lookup("mention").unwrap();
+        assert!(buf.iter_at_offset(out.links[0].start).has_tag(&mention));
+        // table: markup links, plain text unchanged
+        assert_eq!(out.table_labels.len(), 1);
+        let label = &out.table_labels[0];
+        let m = label.label().to_string();
+        assert!(m.contains("<a href=\"BUILD_PLAN.md\">BUILD_PLAN.md</a>"), "{m}");
+        assert!(m.contains("<a href=\"sub/b.md\">plan</a>"), "{m}");
+        assert!(m.contains("&amp; gone.md") && !m.contains("href=\"gone.md\""), "{m}");
+        assert!(label.text().contains("│ BUILD_PLAN.md │ plan & gone.md │"), "{}", label.text());
+        std::fs::remove_dir_all(&d).unwrap();
     }
 }

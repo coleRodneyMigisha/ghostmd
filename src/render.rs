@@ -40,6 +40,8 @@ pub fn install_tags(buf: &TextBuffer, th: &Theme) {
         g.set_foreground(Some(&th.link));
         g.set_underline(pango::Underline::Single);
     });
+    // A file named in prose or in inline code that exists: clickable, keeps its own colour.
+    mk("mention", &|g| g.set_underline(pango::Underline::Single));
     mk("code", &|g| {
         g.set_background(Some(&th.code_background));
         g.set_foreground(Some(&th.code));
@@ -159,7 +161,12 @@ pub struct Rendered {
     pub panels: Vec<Panel>,
     /// Table scrollers and their left offset, for `ReadView::set_tables`.
     pub tables: Vec<(gtk4::ScrolledWindow, i32)>,
+    /// The labels inside the tables; their `<a href>` links are wired up by the pane.
+    pub table_labels: Vec<gtk4::Label>,
 }
+
+/// A piece of a table cell, with the link it belongs to (if any).
+type Seg = (String, Option<String>);
 
 struct Ctx<'a> {
     buf: &'a TextBuffer,
@@ -175,9 +182,13 @@ struct Ctx<'a> {
     look: CodeLook,
     // tables
     in_table: bool,
-    rows: Vec<Vec<String>>,
-    row: Vec<String>,
-    cell: String,
+    rows: Vec<Vec<Vec<Seg>>>,
+    row: Vec<Vec<Seg>>,
+    cell: Vec<Seg>,
+    cell_link: Option<String>,
+    /// Prose waiting to be inserted: pulldown-cmark can split one word over several
+    /// text events (`BUILD_PLAN.md` around the `_`), so mentions are found on the whole run.
+    pending: String,
     // images
     image: Option<(String, String)>, // (dest, alt)
     // links and scroll anchors
@@ -235,12 +246,65 @@ impl Ctx<'_> {
         if let Some((_, alt)) = &mut self.image {
             alt.push_str(s);
         } else if self.in_table {
-            self.cell.push_str(s);
+            self.cell.push((s.to_string(), self.cell_link.clone()));
         } else if self.in_code {
             self.code.push_str(s);
         } else {
-            self.ins(s, &[]);
+            self.pending.push_str(s);
         }
+    }
+
+    /// Insert the pending prose; words naming an existing Markdown file become links.
+    fn flush_text(&mut self) {
+        if self.pending.is_empty() {
+            return;
+        }
+        let text = std::mem::take(&mut self.pending);
+        if self.link.is_some() {
+            return self.ins(&text, &[]);
+        }
+        let mut at = 0;
+        for (a, b) in crate::links::mention_ranges(&text) {
+            if !crate::links::mention_exists(self.base, &text[a..b]) {
+                continue;
+            }
+            if a > at { self.ins(&text[at..a], &[]); }
+            self.mention(&text[a..b], &[]);
+            at = b;
+        }
+        if at < text.len() { self.ins(&text[at..], &[]); }
+    }
+
+    /// Insert `word` as a clickable mention of a file.
+    fn mention(&mut self, word: &str, extra: &[&str]) {
+        let start = self.buf.end_iter().offset();
+        let mut tags = extra.to_vec();
+        tags.push("mention");
+        self.ins(word, &tags);
+        let end = self.buf.end_iter().offset();
+        self.out.links.push(LinkSpan { start, end, dest: word.to_string() });
+    }
+
+    /// One table cell as Pango markup: explicit links, then mentions of existing files.
+    fn cell_markup(&self, cell: &[Seg]) -> String {
+        let esc = |t: &str| gtk4::glib::markup_escape_text(t).to_string();
+        let a = |dest: &str, t: &str| format!("<a href=\"{}\">{}</a>", esc(dest), esc(t));
+        let mut m = String::new();
+        for (t, dest) in cell {
+            if let Some(d) = dest {
+                m.push_str(&a(d, t));
+                continue;
+            }
+            let mut at = 0;
+            for (x, y) in crate::links::mention_ranges(t) {
+                if !crate::links::mention_exists(self.base, &t[x..y]) { continue; }
+                m.push_str(&esc(&t[at..x]));
+                m.push_str(&a(&t[x..y], &t[x..y]));
+                at = y;
+            }
+            m.push_str(&esc(&t[at..]));
+        }
+        m
     }
 
     fn image(&self, dest: &str, alt: &str) {
@@ -318,7 +382,8 @@ impl Ctx<'_> {
     }
 
     fn finish_table(&mut self) {
-        let rows = std::mem::take(&mut self.rows);
+        let segs = std::mem::take(&mut self.rows);
+        let rows: Vec<Vec<String>> = segs.iter().map(|r| r.iter().map(|c| c.iter().map(|(t, _)| t.as_str()).collect()).collect()).collect();
         let cols = rows.iter().map(|r| r.len()).max().unwrap_or(0);
         let mut w = vec![1usize; cols];
         for r in &rows {
@@ -326,7 +391,7 @@ impl Ctx<'_> {
                 w[i] = w[i].max(c.chars().count());
             }
         }
-        let line = |l: &str, m: &str, r: &str| {
+        let line = |l: &str, m: &str, r: &str| -> String {
             let mut s = String::from(l);
             for (i, n) in w.iter().enumerate() {
                 s.push_str(&"─".repeat(n + 2));
@@ -335,13 +400,14 @@ impl Ctx<'_> {
             s.push('\n');
             s
         };
+        // Markup, built like the plain text: box characters need no escaping.
         let mut out = line("┌", "┬", "┐");
         for (ri, r) in rows.iter().enumerate() {
             out.push('│');
             for (i, n) in w.iter().enumerate() {
                 let c = r.get(i).map(String::as_str).unwrap_or("");
                 out.push(' ');
-                out.push_str(c);
+                out.push_str(&segs[ri].get(i).map(|s| self.cell_markup(s)).unwrap_or_default());
                 out.push_str(&" ".repeat(n - c.chars().count() + 1));
                 out.push('│');
             }
@@ -353,7 +419,8 @@ impl Ctx<'_> {
         out.push_str(&line("└", "┴", "┘"));
         // One anchored widget per table, so a wide table scrolls sideways by itself.
         let base = (18 * self.quote.min(6) + 22 * self.lists.len().min(8) as u32) as i32;
-        let sw = crate::readview::table_widget(out.trim_end_matches('\n'), self.view);
+        let (sw, label) = crate::readview::table_widget(out.trim_end_matches('\n'), self.view);
+        self.out.table_labels.push(label);
         let w = self.view.visible_rect().width() - base;
         if w > 40 {
             sw.set_size_request(w, -1);
@@ -386,10 +453,13 @@ pub fn render(buf: &TextBuffer, view: &TextView, src: &str, base: Option<&Path>,
         buf, view, base,
         inline: vec![], heading: None, quote: 0, lists: vec![], in_code: false,
         code: String::new(), code_info: None, look,
-        in_table: false, rows: vec![], row: vec![], cell: String::new(), image: None,
+        in_table: false, rows: vec![], row: vec![], cell: vec![], cell_link: None, pending: String::new(), image: None,
         link: None, out: Rendered::default(), line_starts,
     };
     for (ev, range) in Parser::new_ext(src, opts).into_offset_iter() {
+        if !matches!(ev, Event::Text(_) | Event::SoftBreak | Event::HardBreak) {
+            c.flush_text();
+        }
         match ev {
             Event::Start(tag) => match tag {
                 Tag::Heading { level, .. } => {
@@ -428,6 +498,7 @@ pub fn render(buf: &TextBuffer, view: &TextView, src: &str, base: Option<&Path>,
                 Tag::Emphasis => c.inline.push("emph"),
                 Tag::Strong => c.inline.push("strong"),
                 Tag::Strikethrough => c.inline.push("strike"),
+                Tag::Link { dest_url, .. } if c.in_table => c.cell_link = Some(dest_url.to_string()),
                 Tag::Link { dest_url, .. } => {
                     c.link = Some((c.buf.end_iter().offset(), dest_url.to_string()));
                     c.inline.push("link");
@@ -445,6 +516,7 @@ pub fn render(buf: &TextBuffer, view: &TextView, src: &str, base: Option<&Path>,
                 TagEnd::CodeBlock => { c.in_code = false; c.finish_code(); c.anchor_end(range.end); c.ins("\n", &[]); }
                 TagEnd::List(_) => { c.lists.pop(); if c.lists.is_empty() { c.ensure_newline(); } }
                 TagEnd::Item => { c.ensure_newline(); c.anchor_end(range.end); }
+                TagEnd::Link if c.in_table => c.cell_link = None,
                 TagEnd::Link => {
                     c.inline.pop();
                     if let Some((start, dest)) = c.link.take() {
@@ -463,8 +535,11 @@ pub fn render(buf: &TextBuffer, view: &TextView, src: &str, base: Option<&Path>,
             },
             Event::Text(s) => c.text(&s),
             Event::Code(s) => {
-                if c.in_table { c.cell.push_str(&s); }
+                if c.in_table { c.cell.push((s.to_string(), c.cell_link.clone())); }
                 else if let Some((_, a)) = &mut c.image { a.push_str(&s); }
+                else if c.link.is_none() && crate::links::is_markdown(Path::new(s.trim())) && crate::links::mention_exists(c.base, s.trim()) {
+                    c.mention(&s, &["code"]);
+                }
                 else { c.ins(&s, &["code"]); }
             }
             Event::SoftBreak => c.text(" "),
@@ -476,6 +551,7 @@ pub fn render(buf: &TextBuffer, view: &TextView, src: &str, base: Option<&Path>,
             _ => {}
         }
     }
+    c.flush_text();
     c.out
 }
 

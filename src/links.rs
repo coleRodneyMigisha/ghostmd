@@ -50,7 +50,7 @@ fn percent_decode(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-fn is_markdown(p: &Path) -> bool {
+pub fn is_markdown(p: &Path) -> bool {
     matches!(
         p.extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase()).as_deref(),
         Some("md" | "markdown" | "mdown" | "mkd")
@@ -94,6 +94,36 @@ pub fn resolve(base_dir: Option<&Path>, dest: &str) -> Link {
     classify_path(full)
 }
 
+
+/// Byte ranges of words in `text` that look like Markdown file names (`notes.md`,
+/// `docs/Plan.markdown`, `/abs/x.md`). Words end at whitespace and at brackets, quotes,
+/// commas and the like; a trailing `.` or `:` (end of a sentence) is not part of the name.
+/// URLs (`https://.../a.md`) are left out: only real links go to the browser.
+pub fn mention_ranges(text: &str) -> Vec<(usize, usize)> {
+    let sep = |c: char| c.is_whitespace() || matches!(c, '(' | ')' | '[' | ']' | '{' | '}' | '<' | '>' | '"' | '\'' | '`' | '|' | ',' | ';' | '!' | '?' | '*');
+    let mut out = Vec::new();
+    let mut start = None;
+    for (i, c) in text.char_indices().chain(std::iter::once((text.len(), ' '))) {
+        if sep(c) {
+            if let Some(s) = start.take() {
+                let w = text[s..i].trim_end_matches(['.', ':']);
+                if !w.is_empty() && !w.contains("://") && !has_scheme(w) && is_markdown(Path::new(w)) && w.len() > 3 {
+                    out.push((s, s + w.len()));
+                }
+            }
+        } else if start.is_none() {
+            start = Some(i);
+        }
+    }
+    out
+}
+
+/// A mention becomes a link only if the file it names exists (relative to `base_dir`),
+/// so example names in prose do not turn into dead links.
+pub fn mention_exists(base_dir: Option<&Path>, word: &str) -> bool {
+    matches!(resolve(base_dir, word), Link::Markdown(p) if p.is_file())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -132,5 +162,26 @@ mod tests {
         assert_eq!(percent_decode("a%zzb"), "a%zzb");
         assert_eq!(percent_decode("%41"), "A");
         assert_eq!(percent_decode("%é9x"), "%é9x");
+    }
+
+    #[test]
+    fn mentions_found_in_prose() {
+        let t = "See BUILD_PLAN.md, or (docs/a.markdown). Also notes.md: and https://x.org/a.md and `c.md` x.mdx .md";
+        let got: Vec<&str> = mention_ranges(t).into_iter().map(|(a, b)| &t[a..b]).collect();
+        assert_eq!(got, vec!["BUILD_PLAN.md", "docs/a.markdown", "notes.md", "c.md"]);
+        assert_eq!(mention_ranges("end.md."), vec![(0, 6)]);
+        assert!(mention_ranges("plain words only").is_empty());
+        assert_eq!(mention_ranges("café/é.md"), vec![(0, "café/é.md".len())]);
+    }
+
+    #[test]
+    fn mention_needs_an_existing_file() {
+        let d = std::env::temp_dir().join(format!("ghostmd-mention-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("here.md"), "x").unwrap();
+        assert!(mention_exists(Some(&d), "here.md"));
+        assert!(!mention_exists(Some(&d), "gone.md"));
+        assert!(!mention_exists(Some(&d), "."));
+        std::fs::remove_dir_all(&d).unwrap();
     }
 }
