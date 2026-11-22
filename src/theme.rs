@@ -120,6 +120,15 @@ window.ghostmd headerbar button {{ color: {sfg}; }}
 .sidebar-list > row label.more {{ color: {sfg}; font-style: italic; }}
 .sidebar-list > row:selected {{ background-color: {selbg}; }}
 .sidebar-list > row:selected label {{ color: {selfg}; border-left-color: {selfg}; }}
+window.ghostmd textview .md-table-scroll, window.ghostmd textview .md-table-scroll > viewport {{ background: none; border: none; box-shadow: none; }}
+window.ghostmd textview .md-table-scroll undershoot {{ background: none; box-shadow: none; }}
+window.ghostmd textview .md-table-scroll scrollbar {{ background: none; border: none; }}
+window.ghostmd textview .md-table-scroll scrollbar slider {{ background-color: {quote}; min-height: 3px; border: none; }}
+window.ghostmd textview label.md-table {{
+  color: {fg}; font-family: "{family}", monospace; font-size: {size}pt; line-height: {lh};
+  padding: 0 0 6px 0;
+}}
+window.ghostmd textview label.md-table selection {{ background-color: {selbg}; color: {selfg}; }}
 .ghostmd-paned > separator {{ min-width: 1px; background: {rule}; }}
 .reloadbar {{
   background-color: {sbg};
@@ -132,7 +141,7 @@ window.ghostmd headerbar button {{ color: {sfg}; }}
 "#,
             bg = self.background, fg = self.foreground, accent = self.accent,
             selbg = self.selection_background, selfg = self.selection_foreground,
-            rule = self.rule, heading = self.heading, cbg = self.code_background, sbg = self.status_background, sfg = self.status_foreground, warn = self.warning,
+            rule = self.rule, quote = self.quote, heading = self.heading, cbg = self.code_background, sbg = self.status_background, sfg = self.status_foreground, warn = self.warning,
             size = cfg.font_size, ssize = (cfg.font_size * 10.0 / 13.0).max(6.0),
             lh = cfg.line_height, px = cfg.padding,
         )

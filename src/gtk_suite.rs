@@ -10,6 +10,7 @@ fn gtk_suite() {
     sourceview5::init();
     crate::highlight::tests::highlight_flow();
     crate::readview::tests::code_panel_flow();
+    crate::readview::tests::table_flow();
     crate::pane::tests::edit_save_conflict_flow();
     crate::pane::tests::external_change_flow();
     crate::pane::tests::watcher_roundtrip();

@@ -2,6 +2,8 @@
 //! text, of code panels (D-031): line numbers, the `↪` sign on wrapped rows and the
 //! language label. They are painted above the text, never inserted into the buffer,
 //! so selecting and copying give back the code exactly as written.
+//! It also holds the tables (D-032): each is its own sideways scroller, sized to the
+//! width of the text area, so a wide table scrolls by itself instead of the page.
 
 use crate::render::Panel;
 use gtk4::subclass::prelude::*;
@@ -26,6 +28,9 @@ mod imp {
     #[derive(Default)]
     pub struct ReadView {
         pub overlay: RefCell<Overlay>,
+        /// Table scrollers and their left offset (list/quote margin).
+        pub tables: RefCell<Vec<(gtk4::ScrolledWindow, i32)>>,
+        pub fit_pending: std::cell::Cell<bool>,
     }
 
     #[glib::object_subclass]
@@ -36,7 +41,12 @@ mod imp {
     }
 
     impl ObjectImpl for ReadView {}
-    impl WidgetImpl for ReadView {}
+    impl WidgetImpl for ReadView {
+        fn size_allocate(&self, width: i32, height: i32, baseline: i32) {
+            self.parent_size_allocate(width, height, baseline);
+            self.obj().fit_tables_later();
+        }
+    }
 
     impl TextViewImpl for ReadView {
         fn snapshot_layer(&self, layer: gtk4::TextViewLayer, snapshot: gtk4::Snapshot) {
@@ -60,6 +70,36 @@ glib::wrapper! {
 impl ReadView {
     pub fn new(buf: &gtk4::TextBuffer) -> ReadView {
         glib::Object::builder().property("buffer", buf).build()
+    }
+
+    /// Replace the table list (after a render) and size them to the text area.
+    pub fn set_tables(&self, tables: Vec<(gtk4::ScrolledWindow, i32)>) {
+        *self.imp().tables.borrow_mut() = tables;
+        self.fit_tables_later();
+    }
+
+    /// Width a table at left offset `base` may take: the text area minus the offset.
+    fn table_width(&self, base: i32) -> i32 {
+        let tv: &gtk4::TextView = self.upcast_ref();
+        (tv.visible_rect().width() - base).max(40)
+    }
+
+    /// Size requests cannot change during an allocation, so the fit runs on idle.
+    fn fit_tables_later(&self) {
+        if self.imp().fit_pending.replace(true) {
+            return;
+        }
+        let weak = self.downgrade();
+        glib::idle_add_local_once(move || {
+            let Some(v) = weak.upgrade() else { return };
+            v.imp().fit_pending.set(false);
+            for (sw, base) in v.imp().tables.borrow().iter() {
+                let w = v.table_width(*base);
+                if sw.width_request() != w {
+                    sw.set_size_request(w, -1);
+                }
+            }
+        });
     }
 
     pub fn set_panels(&self, panels: Vec<Panel>) {
@@ -150,6 +190,45 @@ fn draw(view: &ReadView, o: &Overlay, snap: &gtk4::Snapshot) {
     }
 }
 
+/// A table as its own sideways scroller: a selectable monospace label with the
+/// box-drawn text, no frame, styled like the text around it (`.md-table` in the CSS).
+/// Vertical wheel movement goes to the page; Shift+wheel and sideways swipes scroll the
+/// table. Ctrl+wheel never arrives here (the window takes it first for the zoom).
+pub fn table_widget(text: &str, outer: &gtk4::TextView) -> gtk4::ScrolledWindow {
+    let label = gtk4::Label::builder().label(text).selectable(true).xalign(0.0).wrap(false).build();
+    label.add_css_class("md-table");
+    let sw = gtk4::ScrolledWindow::builder()
+        .child(&label)
+        .hscrollbar_policy(gtk4::PolicyType::Automatic)
+        .vscrollbar_policy(gtk4::PolicyType::Never)
+        .propagate_natural_height(true)
+        .overlay_scrolling(true)
+        .build();
+    sw.add_css_class("md-table-scroll");
+    let wheel = gtk4::EventControllerScroll::new(gtk4::EventControllerScrollFlags::BOTH_AXES);
+    wheel.set_propagation_phase(gtk4::PropagationPhase::Capture);
+    let (outer, me) = (outer.downgrade(), sw.downgrade());
+    wheel.connect_scroll(move |c, dx, dy| {
+        let (Some(outer), Some(me)) = (outer.upgrade(), me.upgrade()) else { return glib::Propagation::Proceed };
+        let wheel_unit = c.unit() == gdk::ScrollUnit::Wheel;
+        let step = |adj: &gtk4::Adjustment, d: f64| if wheel_unit { d * adj.page_size().powf(2.0 / 3.0) } else { d };
+        let shift = c.current_event_state().contains(gdk::ModifierType::SHIFT_MASK);
+        let (h, v) = if shift && dx == 0.0 { (dy, 0.0) } else { (dx, dy) };
+        if h != 0.0 {
+            let a = me.hadjustment();
+            a.set_value((a.value() + step(&a, h)).clamp(a.lower(), a.upper() - a.page_size()));
+        }
+        if v != 0.0 {
+            if let Some(a) = outer.vadjustment() {
+                a.set_value((a.value() + step(&a, v)).clamp(a.lower(), a.upper() - a.page_size()));
+            }
+        }
+        glib::Propagation::Stop
+    });
+    sw.add_controller(wheel);
+    sw
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -208,6 +287,55 @@ pub(crate) mod tests {
         render::install_tags(&buf, &light);
         let want = gdk::RGBA::parse(&light.heading).unwrap();
         assert_eq!(kw.foreground_rgba(), Some(want));
+        win.close();
+    }
+
+    /// Run from `gtk_suite`: a wide table scrolls by itself, the page does not.
+    pub(crate) fn table_flow() {
+        let doc = format!("Before.\n\n| a | b |\n|---|---|\n| {} | x |\n\nAfter.\n", "w".repeat(200));
+        let buf = gtk4::TextBuffer::new(None);
+        render::install_tags(&buf, &Theme::dark());
+        let view = ReadView::new(&buf);
+        view.set_wrap_mode(gtk4::WrapMode::WordChar);
+        let outer = gtk4::ScrolledWindow::builder().child(&view).hscrollbar_policy(gtk4::PolicyType::Automatic).build();
+        let win = gtk4::Window::builder().default_width(360).default_height(300).child(&outer).build();
+        win.present();
+        let tv: gtk4::TextView = view.clone().upcast();
+        let ctx = glib::MainContext::default();
+        let spin = |done: &dyn Fn() -> bool| {
+            let end = Instant::now() + Duration::from_secs(3);
+            while Instant::now() < end && !done() {
+                ctx.iteration(false);
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        spin(&|| tv.visible_rect().width() > 100);
+        let out = render::render(&buf, &tv, &doc, None, CodeLook::default());
+        assert_eq!(out.tables.len(), 1);
+        let sw = out.tables[0].0.clone();
+        view.set_tables(out.tables);
+
+        // The table text lives in the widget, not in the page's buffer.
+        let text = buf.text(&buf.start_iter(), &buf.end_iter(), false).to_string();
+        assert!(!text.contains('┌') && text.contains("Before.") && text.contains("After."), "{text}");
+        let vp = sw.child().and_downcast::<gtk4::Viewport>().unwrap();
+        let label = vp.child().and_downcast::<gtk4::Label>().unwrap();
+        assert!(label.text().starts_with('┌') && label.text().contains(&"w".repeat(200)));
+        assert!(label.is_selectable());
+
+        // Scrolls sideways by itself; the page does not get wider than the window.
+        let ha = sw.hadjustment();
+        spin(&|| ha.upper() > ha.page_size() + 1.0 && ha.page_size() > 0.0);
+        assert!(ha.upper() > ha.page_size() + 1.0, "table does not overflow: {} <= {}", ha.upper(), ha.page_size());
+        let page = outer.hadjustment();
+        assert!(page.upper() <= page.page_size() + 1.0, "page overflows: {} > {}", page.upper(), page.page_size());
+        assert!(sw.width_request() <= tv.visible_rect().width());
+
+        // Narrower window: the table follows.
+        let before = sw.width_request();
+        win.set_default_size(260, 300);
+        spin(&|| sw.width_request() < before);
+        assert!(sw.width_request() < before, "table width did not follow the window");
         win.close();
     }
 }

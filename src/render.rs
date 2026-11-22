@@ -157,6 +157,8 @@ pub struct Rendered {
     pub links: Vec<LinkSpan>,
     pub map: ScrollMap,
     pub panels: Vec<Panel>,
+    /// Table scrollers and their left offset, for `ReadView::set_tables`.
+    pub tables: Vec<(gtk4::ScrolledWindow, i32)>,
 }
 
 struct Ctx<'a> {
@@ -349,7 +351,24 @@ impl Ctx<'_> {
             }
         }
         out.push_str(&line("└", "┴", "┘"));
-        self.ins(&out, &["table"]);
+        // One anchored widget per table, so a wide table scrolls sideways by itself.
+        let base = (18 * self.quote.min(6) + 22 * self.lists.len().min(8) as u32) as i32;
+        let sw = crate::readview::table_widget(out.trim_end_matches('\n'), self.view);
+        let w = self.view.visible_rect().width() - base;
+        if w > 40 {
+            sw.set_size_request(w, -1);
+        }
+        let tags = self.tags(&["table"]);
+        let refs: Vec<&str> = tags.iter().map(|s| s.as_str()).collect();
+        let mut it = self.buf.end_iter();
+        let anchor = self.buf.create_child_anchor(&mut it);
+        let (a, b) = (self.buf.iter_at_offset(self.buf.end_iter().offset() - 1), self.buf.end_iter());
+        for t in &refs {
+            self.buf.apply_tag_by_name(t, &a, &b);
+        }
+        self.view.add_child_at_anchor(&sw, &anchor);
+        self.out.tables.push((sw, base));
+        self.ins("\n", &[]);
         self.ins("\n", &[]);
     }
 }

@@ -469,6 +469,7 @@ impl Pane {
             let t = std::time::Instant::now();
             *self.rendered.borrow_mut() = render::render(&rb, &self.read_view, &text, base.as_deref(), self.look.get());
             self.read_ov.set_panels(self.rendered.borrow().panels.clone());
+            self.read_ov.set_tables(std::mem::take(&mut self.rendered.borrow_mut().tables));
             if std::env::var_os("GHOSTMD_TIMING").is_some() {
                 eprintln!("render_ms={:.1} lines={} hl_ms={}", t.elapsed().as_secs_f64() * 1000.0, rb.line_count(), crate::highlight::take_spent_ms());
             }
