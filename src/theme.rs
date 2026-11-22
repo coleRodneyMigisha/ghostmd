@@ -131,6 +131,10 @@ window.ghostmd textview label.md-table {{
 window.ghostmd textview label.md-table selection {{ background-color: {selbg}; color: {selfg}; }}
 window.ghostmd textview label.md-table link {{ color: {link}; }}
 .ghostmd-paned > separator {{ min-width: 1px; background: {rule}; }}
+.ghostmd-split > separator {{ min-width: 1px; min-height: 1px; background: {rule}; }}
+window.ghostmd.split .pane .statusline .mode {{ color: {sfg}; }}
+window.ghostmd.split .pane.focused .statusline {{ color: {fg}; border-top-color: {accent}; }}
+window.ghostmd.split .pane.focused .statusline .mode {{ color: {accent}; }}
 .reloadbar {{
   background-color: {sbg};
   color: {warn};

@@ -2,7 +2,7 @@
 
 A lightweight, keyboard-first Markdown workspace for Linux (Ubuntu first).
 
-**Status: daily-usable single-pane viewer/editor.** Splits, the library index and the navigator are not built yet. Licence: MIT. See `BUILD_PLAN.md`.
+**Status: daily-usable viewer/editor with split panes.** The library index and the navigator are left out for now. Licence: MIT. See `BUILD_PLAN.md`.
 
 ## Install (no sudo)
 
@@ -23,9 +23,12 @@ ghostmd --version
 ```sh
 ghostmd notes.md          # opens in reading mode
 ghostmd --edit notes.md   # opens in edit mode
-ghostmd a.md b.md         # opens a.md; the rest are ignored with a status message
+ghostmd a.md b.md         # opens both, side by side
 ghostmd "my notes/day one.md"
+ghostmd --new-window x.md # a separate window and process
 ```
+
+Only one ghostmd runs. Opening a file while it is running (double-click in the file manager, or `ghostmd file.md` in a terminal) opens it in the running ghostmd as a split to the right of the focused pane, and brings the window forward. A file that is already open just gets the focus. A window holds at most 9 panes; once the window you used last is full, the file opens in a new window. `ghostmd` with no file brings the window forward.
 
 | Key | Action |
 |---|---|
@@ -34,7 +37,11 @@ ghostmd "my notes/day one.md"
 | Ctrl+O | open a file (system dialog) |
 | Ctrl+B | show or hide the side panel (browse folders) |
 | Ctrl+P, or / in the panel | filter the panel's list by name |
-| Ctrl+Q | quit (asks if there are unsaved changes) |
+| Ctrl+Shift+O | split: a new pane to the right |
+| Ctrl+Shift+E | split: a new pane below |
+| Ctrl+Shift+W | close the focused pane (asks if it holds the only copy of unsaved changes) |
+| Ctrl+Alt+arrows | move the focus to the pane in that direction |
+| Ctrl+Q | close the window (asks once for all unsaved documents) |
 | Alt+Left | back to the previous document after following a `.md` link or opening one from the panel |
 | Ctrl+plus, Ctrl+=, Ctrl+keypad plus | bigger text, 1 pt per step (max 48 pt) |
 | Ctrl+minus, Ctrl+keypad minus | smaller text, 1 pt per step (min 6 pt) |
@@ -44,6 +51,16 @@ ghostmd "my notes/day one.md"
 Reading mode renders headings, emphasis, inline code, code blocks, nested lists, task lists, block quotes, tables (as aligned box-drawn text) and local images. A table wider than the window scrolls sideways on its own (Shift+wheel or a sideways swipe; a thin scrollbar shows on hover) while the page around it stays put; its text can be selected and copied, but a selection cannot run from the surrounding text into a table.
 
 Code blocks look like an editor pane: a full-width panel, syntax highlighting by the fence's language (GtkSourceView's language definitions; `sh`, `bash`, `py`, `rs`, `js`, `ts`, `yml` and other common aliases work), and the language name as a small label in the top-right corner. A block with no language, or one GtkSourceView does not know, is plain text in the same panel; ghostmd never guesses from the content. Long lines wrap: the wrapped part starts under the line's own indentation and a `↪` in the gutter marks it. The label, the `↪` and the optional line numbers (`code_line_numbers = true`) are drawn, not part of the text, so copying a line gives back the single line as written. Code colours come from the theme: keywords use `heading`, strings `code`, comments `quote` (italic), types `link`, functions `accent`, numbers and constants `marker`, built-ins `rule`, escapes `warning`. Each is raised to 4.5:1 contrast on `block_background` if needed. In edit mode the code inside a fence is highlighted the same way (for about 30 common languages and their aliases), each fence sits on a full-width band of `block_background`, and the rest stays Markdown highlighting; the light theme now uses a generated editor scheme too, so both modes share one set of colours. Clicking a link opens it: relative `.md` links open in ghostmd, anything else (web, mail, other files) in the default application. A Markdown file named in the text, in inline code or in a table (`BUILD_PLAN.md`, `docs/notes.md`) is underlined and opens the same way, but only if that file exists next to the document (or at the path given); names of files that do not exist stay plain text. Links inside tables are clickable too.
+
+## Split panes
+
+![two panes](assets/preview-dark-splits.png)
+
+Split with Ctrl+Shift+O (left and right) or Ctrl+Shift+E (top and bottom), or with the split button next to the window buttons, whose menu also has "Split left" and "Split up". A split halves the focused pane, and splits nest, so any mix of rows and columns works, up to 9 panes per window. Drag a divider to resize.
+
+The new pane shows the same file. Both panes share one document: an edit in one appears in the other at once, Ctrl+S saves it once, and undo is shared. Each pane has its own reading or editing mode and its own scroll position, so you can read in one and edit in the other. The text cursor is shared, because it belongs to the document.
+
+Links, Ctrl+O, Alt+Left and the side panel act on the focused pane (its mode label is in the accent colour, the others are dimmed). Ctrl+click on a link opens it in a new split to the right. Opening a file that another pane already shows joins that document instead of reading the file twice. Opening another file in a pane whose document is still shown elsewhere asks nothing, because the edits stay in the other pane. The layout is not remembered: a restart opens one pane per file given.
 
 If the file changes on disk: a clean buffer reloads by itself within about a second; with unsaved edits a bar asks "Reload / Keep mine". If it is deleted or moved, the buffer stays, the status line says so, and Ctrl+S offers to recreate it.
 

@@ -37,9 +37,25 @@ impl FileStamp {
     }
 }
 
+/// Absolute form of `path` with `.` and `..` removed (lexically; symlinks are kept, so
+/// the title and the status line show the name the user opened). Used to tell whether
+/// two paths name the same open document.
+pub fn normal_path(path: &Path) -> PathBuf {
+    use std::path::Component;
+    let abs = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+    let mut out = PathBuf::new();
+    for c in abs.components() {
+        match c {
+            Component::CurDir => {}
+            Component::ParentDir => { out.pop(); }
+            other => out.push(other),
+        }
+    }
+    out
+}
+
 pub struct Document {
     pub path: Option<PathBuf>,
-    pub mode: Mode,
     /// Stamp of the file as last loaded or saved; None for a new document.
     pub stamp: Option<FileStamp>,
     /// True when the file was not valid UTF-8: shown lossily, never saved.
@@ -48,7 +64,7 @@ pub struct Document {
 
 impl Document {
     pub fn empty() -> Document {
-        Document { path: None, mode: Mode::Read, stamp: None, read_only: false }
+        Document { path: None, stamp: None, read_only: false }
     }
 
     /// Read a file without touching it (no writes, no metadata changes).
@@ -62,7 +78,6 @@ impl Document {
         };
         let doc = Document {
             path: Some(path.to_path_buf()),
-            mode: Mode::Read,
             stamp: Some(stamp),
             read_only,
         };
@@ -101,5 +116,12 @@ mod tests {
         let (doc, _) = Document::load(&p).unwrap();
         assert!(doc.read_only);
         fs::remove_file(&p).unwrap();
+    }
+
+    #[test]
+    fn normal_path_removes_dots() {
+        assert_eq!(normal_path(Path::new("/a/b/../c/./d.md")), PathBuf::from("/a/c/d.md"));
+        assert_eq!(normal_path(Path::new("/../x.md")), PathBuf::from("/x.md"));
+        assert!(normal_path(Path::new("rel.md")).is_absolute());
     }
 }

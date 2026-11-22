@@ -125,7 +125,7 @@ pub(crate) fn theme_snapshots() {
     e.wait_theme(&dark);
     {
         use sourceview5::prelude::*;
-        let id = e.pane.buffer.style_scheme().map(|s| s.id().to_string());
+        let id = e.pane.buf().style_scheme().map(|s| s.id().to_string());
         assert_eq!(id.as_deref(), Some("ghostmd-dark"), "editor uses the generated dark scheme");
     }
     spin(500);
@@ -142,7 +142,7 @@ pub(crate) fn theme_snapshots() {
     let took = t.elapsed();
     {
         use sourceview5::prelude::*;
-        let id = e.pane.buffer.style_scheme().map(|s| s.id().to_string());
+        let id = e.pane.buf().style_scheme().map(|s| s.id().to_string());
         assert_eq!(id.as_deref(), Some("ghostmd-light"), "editor uses the generated light scheme");
     }
     eprintln!("snapshot: config change applied after {took:?}");

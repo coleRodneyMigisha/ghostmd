@@ -1,6 +1,8 @@
-//! A Pane owns one document view: an edit view (GtkSourceView) and a read view
-//! (tagged GtkTextView) in a stack, plus a status line. Single pane for now;
-//! splits (M4) will put several of these in a GtkPaned tree.
+//! A Pane is one view of a document: an edit view (GtkSourceView) and a read view
+//! (tagged GtkTextView) in a stack, plus a status line. The document itself (buffer,
+//! path, disk stamp, watcher) is a `Shared`: panes showing the same file share one, so
+//! an edit in one split appears in the other at once and saving cannot conflict
+//! (D-007, D-035). Each pane keeps its own mode and scroll position.
 
 use crate::document::{Document, FileStamp, Mode};
 use crate::links::{self, Link};
@@ -16,12 +18,119 @@ use gtk4::{glib, Box as GBox, Button, Label, Orientation, ScrolledWindow, Stack,
 use sourceview5::prelude::*;
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
+
+/// Called with the link and whether Ctrl was held (open in a new split).
+pub type LinkHandler = Rc<dyn Fn(Link, bool)>;
+
+/// One open document, shown by one or more panes.
+pub struct Shared {
+    pub buffer: sourceview5::Buffer,
+    /// Path, stamp and read-only flag. Its `mode` is unused: the mode is per pane.
+    pub doc: RefCell<Document>,
+    /// The file was deleted or moved on disk.
+    pub missing: Cell<bool>,
+    watcher: RefCell<Option<FileWatcher>>,
+    watch_tx: async_channel::Sender<()>,
+    panes: RefCell<Vec<Weak<Pane>>>,
+}
+
+thread_local! {
+    /// Every open document, so a file opened twice is shown from one buffer.
+    static DOCS: RefCell<Vec<Weak<Shared>>> = const { RefCell::new(Vec::new()) };
+    /// The theme last applied, for documents opened after it.
+    static THEME: RefCell<Option<Theme>> = const { RefCell::new(None) };
+}
+
+impl Shared {
+    fn new() -> Rc<Shared> {
+        let buffer = sourceview5::Buffer::new(None);
+        // Markdown with highlighted fences (D-033); plain Markdown if that cannot load.
+        if let Some(lang) = crate::highlight::editor_language().or_else(|| sourceview5::LanguageManager::default().language("markdown")) {
+            buffer.set_language(Some(&lang));
+        }
+        let th = THEME.with(|t| t.borrow().clone()).unwrap_or_else(Theme::dark);
+        set_scheme(&buffer, &th);
+        buffer.set_highlight_matching_brackets(false);
+        let (watch_tx, watch_rx) = async_channel::unbounded::<()>();
+        let sh = Rc::new(Shared {
+            buffer, doc: RefCell::new(Document::empty()), missing: Cell::new(false),
+            watcher: RefCell::new(None), watch_tx, panes: RefCell::new(Vec::new()),
+        });
+        // Watcher events arrive on a background thread; they are only forwarded
+        // here, to the GTK main loop, where widgets may be touched.
+        let weak = Rc::downgrade(&sh);
+        glib::spawn_future_local(async move {
+            while watch_rx.recv().await.is_ok() {
+                let Some(sh) = weak.upgrade() else { break };
+                if let Some(p) = sh.panes().into_iter().next() { p.check_disk(); }
+            }
+        });
+        DOCS.with(|d| {
+            let mut d = d.borrow_mut();
+            d.retain(|w| w.strong_count() > 0);
+            d.push(Rc::downgrade(&sh));
+        });
+        sh
+    }
+
+    /// The open document for `path` (absolute), if any pane shows it.
+    fn find(path: &Path) -> Option<Rc<Shared>> {
+        DOCS.with(|d| d.borrow().iter().filter_map(Weak::upgrade)
+            .find(|s| s.doc.borrow().path.as_deref() == Some(path) && !s.panes().is_empty()))
+    }
+
+    /// The panes showing this document.
+    pub fn panes(&self) -> Vec<Rc<Pane>> {
+        let mut v = self.panes.borrow_mut();
+        v.retain(|w| w.strong_count() > 0);
+        v.iter().filter_map(Weak::upgrade).collect()
+    }
+
+    fn arm_watcher(&self) {
+        let path = self.doc.borrow().path.clone();
+        let tx = self.watch_tx.clone();
+        let w = path.and_then(|p| {
+            FileWatcher::new(&p, std::time::Duration::from_millis(150), move || {
+                let _ = tx.send_blocking(());
+            })
+            .map_err(|e| eprintln!("ghostmd: cannot watch file: {e}"))
+            .ok()
+        });
+        *self.watcher.borrow_mut() = w;
+    }
+
+    /// Read `path` into the buffer (not an undo step). Leaves everything unchanged on error.
+    fn read(&self, path: &Path) -> std::io::Result<()> {
+        let (doc, text) = Document::load(path)?;
+        self.buffer.begin_irreversible_action();
+        self.buffer.set_text(&text);
+        self.buffer.end_irreversible_action();
+        self.buffer.set_modified(false);
+        *self.doc.borrow_mut() = doc;
+        self.missing.set(false);
+        for p in self.panes() {
+            p.edit_view.set_editable(!self.doc.borrow().read_only);
+            p.reload_bar.set_visible(false);
+        }
+        Ok(())
+    }
+
+    fn set_bar(&self, show: bool) {
+        for p in self.panes() { p.reload_bar.set_visible(show); }
+    }
+
+    fn bar_shown(&self) -> bool {
+        self.panes().iter().any(|p| p.reload_bar.is_visible())
+    }
+}
 
 pub struct Pane {
     pub root: GBox,
-    pub doc: RefCell<Document>,
-    pub buffer: sourceview5::Buffer,
+    shared: RefCell<Rc<Shared>>,
+    mode: Cell<Mode>,
+    /// Buffer signal handlers of this pane, disconnected when it changes document.
+    sigs: RefCell<Vec<glib::SignalHandlerId>>,
     edit_view: sourceview5::View,
     read_view: TextView,
     /// The same widget as `read_view`, for the code-panel overlay.
@@ -33,16 +142,16 @@ pub struct Pane {
     pos_label: Label,
     read_stale: Cell<bool>,
     rendered: RefCell<Rendered>,
-    on_link: Rc<RefCell<Option<Rc<dyn Fn(Link)>>>>,
+    on_link: Rc<RefCell<Option<LinkHandler>>>,
     on_path: RefCell<Option<Rc<dyn Fn()>>>,
+    on_focus: RefCell<Option<Rc<dyn Fn()>>>,
+    /// Files this pane showed before, for Alt+Left.
+    pub history: RefCell<Vec<PathBuf>>,
     pub(crate) msg_label: Label,
     reload_bar: GBox,
-    missing: Cell<bool>,
     msg_gen: Rc<Cell<u32>>,
     scroll_target: Cell<Option<(Mode, u32)>>,
     last_scroll: Cell<f64>,
-    watcher: RefCell<Option<FileWatcher>>,
-    watch_tx: async_channel::Sender<()>,
 }
 
 fn set_scheme(buffer: &sourceview5::Buffer, th: &Theme) {
@@ -51,6 +160,16 @@ fn set_scheme(buffer: &sourceview5::Buffer, th: &Theme) {
     let ids: [&str; 2] = if th.dark { ["Adwaita-dark", "classic-dark"] } else { ["Adwaita", "classic"] };
     if let Some(s) = found.or_else(|| ids.iter().find_map(|id| schemes.scheme(id))) {
         buffer.set_style_scheme(Some(&s));
+    }
+}
+
+/// `path` for display, with the home folder shortened to `~`.
+fn tilde(path: &Path) -> String {
+    match std::env::var_os("HOME").map(PathBuf::from) {
+        Some(h) if h.as_os_str().len() > 1 && path.starts_with(&h) => {
+            format!("~/{}", path.strip_prefix(&h).unwrap_or(path).display())
+        }
+        _ => path.display().to_string(),
     }
 }
 
@@ -67,20 +186,26 @@ pub enum SaveOutcome {
 
 impl Pane {
     pub fn new() -> Rc<Pane> {
-        let buffer = sourceview5::Buffer::new(None);
-        // Markdown with highlighted fences (D-033); plain Markdown if that cannot load.
-        if let Some(lang) = crate::highlight::editor_language().or_else(|| sourceview5::LanguageManager::default().language("markdown")) {
-            buffer.set_language(Some(&lang));
-        }
-        set_scheme(&buffer, &Theme::dark());
-        buffer.set_highlight_matching_brackets(false);
+        Pane::with_shared(Shared::new())
+    }
 
-        let edit_view = sourceview5::View::with_buffer(&buffer);
+    /// A second view of this pane's document (a split): same buffer, same mode, own scroll.
+    pub fn split_off(&self) -> Rc<Pane> {
+        let p = Pane::with_shared(self.sh());
+        p.mode.set(self.mode());
+        p.read_stale.set(true);
+        p.show_mode(self.mode(), false);
+        p
+    }
+
+    fn with_shared(shared: Rc<Shared>) -> Rc<Pane> {
+        let edit_view = sourceview5::View::with_buffer(&shared.buffer);
         edit_view.set_wrap_mode(WrapMode::WordChar);
         edit_view.set_monospace(true);
         edit_view.set_auto_indent(true);
         edit_view.set_show_line_numbers(false);
         edit_view.set_highlight_current_line(false);
+        edit_view.set_editable(!shared.doc.borrow().read_only);
 
         let read_buf = gtk4::TextBuffer::new(None);
         render::install_tags(&read_buf, &Theme::dark());
@@ -93,6 +218,7 @@ impl Pane {
 
         let stack = Stack::new();
         stack.set_vexpand(true);
+        stack.set_hexpand(true);
         for (name, w) in [("read", read_view.upcast_ref::<gtk4::Widget>()), ("edit", edit_view.upcast_ref())] {
             let sw = ScrolledWindow::builder().child(w).hscrollbar_policy(gtk4::PolicyType::Automatic).build();
             stack.add_named(&sw, Some(name));
@@ -102,6 +228,7 @@ impl Pane {
         let path_label = Label::builder().xalign(0.0).hexpand(true).ellipsize(gtk4::pango::EllipsizeMode::Start).build();
         let msg_label = Label::new(None);
         msg_label.add_css_class("msg");
+        msg_label.set_ellipsize(gtk4::pango::EllipsizeMode::End);
         let mode_label = Label::new(None);
         mode_label.add_css_class("mode");
         let pos_label = Label::new(None);
@@ -121,39 +248,31 @@ impl Pane {
         reload_bar.append(&bar_text);
         reload_bar.append(&reload_btn);
         reload_bar.append(&keep_btn);
-        reload_bar.set_visible(false);
+        reload_bar.set_visible(shared.bar_shown());
 
         let root = GBox::new(Orientation::Vertical, 0);
+        root.add_css_class("pane");
         root.append(&reload_bar);
         root.append(&stack);
         root.append(&bar);
 
-        let (watch_tx, watch_rx) = async_channel::unbounded::<()>();
         let pane = Rc::new(Pane {
-            root, doc: RefCell::new(Document::empty()), buffer, edit_view, read_view, read_ov, look: Cell::new(CodeLook::default()), stack,
+            root, shared: RefCell::new(shared.clone()), mode: Cell::new(Mode::Read), sigs: RefCell::new(Vec::new()),
+            edit_view, read_view, read_ov, look: Cell::new(CodeLook::default()), stack,
             path_label, mode_label, pos_label, read_stale: Cell::new(true),
             rendered: RefCell::new(Rendered::default()), on_link: Rc::new(RefCell::new(None)), on_path: RefCell::new(None),
-            msg_label, reload_bar, missing: Cell::new(false), msg_gen: Rc::new(Cell::new(0)),
+            on_focus: RefCell::new(None), history: RefCell::new(Vec::new()),
+            msg_label, reload_bar, msg_gen: Rc::new(Cell::new(0)),
             scroll_target: Cell::new(None), last_scroll: Cell::new(0.0),
-            watcher: RefCell::new(None), watch_tx,
         });
-        // Watcher events arrive on a background thread; they are only forwarded
-        // here, to the GTK main loop, where widgets may be touched.
-        let weak = Rc::downgrade(&pane);
-        glib::spawn_future_local(async move {
-            while watch_rx.recv().await.is_ok() {
-                match weak.upgrade() {
-                    Some(p) => p.check_disk(),
-                    None => break,
-                }
-            }
-        });
-        let p = pane.clone();
+        shared.panes.borrow_mut().push(Rc::downgrade(&pane));
+        let p = Rc::downgrade(&pane);
         reload_btn.connect_clicked(move |_| {
+            let Some(p) = p.upgrade() else { return };
             if let Err(e) = p.reload() { p.message(&format!("reload failed: {e}")); }
         });
-        let p = pane.clone();
-        keep_btn.connect_clicked(move |_| p.keep_mine());
+        let p = Rc::downgrade(&pane);
+        keep_btn.connect_clicked(move |_| if let Some(p) = p.upgrade() { p.keep_mine() });
         pane.wire_links();
         // Any wheel or key input from the user ends the settling of a programmatic scroll.
         for v in [pane.read_view.clone().upcast::<gtk4::Widget>(), pane.edit_view.clone().upcast()] {
@@ -172,23 +291,87 @@ impl Pane {
             });
             v.add_controller(keys);
         }
-        let p = pane.clone();
-        pane.buffer.connect_changed(move |_| { p.read_stale.set(true); p.refresh_status(); });
-        let p = pane.clone();
-        pane.buffer.connect_cursor_position_notify(move |_| p.refresh_status());
-        let p = pane.clone();
-        pane.buffer.connect_modified_changed(move |_| p.refresh_status());
+        // Focus anywhere inside the pane makes it the window's current pane.
+        let focus = gtk4::EventControllerFocus::new();
+        let p = Rc::downgrade(&pane);
+        focus.connect_enter(move |_| {
+            let Some(p) = p.upgrade() else { return };
+            let h = p.on_focus.borrow().clone();
+            if let Some(h) = h { h(); }
+        });
+        pane.root.add_controller(focus);
+        pane.connect_buffer();
         pane.refresh_status();
         pane
     }
 
-    pub fn set_link_handler(&self, f: impl Fn(Link) + 'static) {
+    /// Follow the shared buffer: re-render when it changes, keep the status line current.
+    fn connect_buffer(self: &Rc<Self>) {
+        let buf = self.buf();
+        let mut ids = Vec::new();
+        let p = Rc::downgrade(self);
+        ids.push(buf.connect_changed(move |_| if let Some(p) = p.upgrade() { p.read_stale.set(true); p.refresh_status(); }));
+        let p = Rc::downgrade(self);
+        ids.push(buf.connect_cursor_position_notify(move |_| if let Some(p) = p.upgrade() { p.refresh_status() }));
+        let p = Rc::downgrade(self);
+        ids.push(buf.connect_modified_changed(move |_| if let Some(p) = p.upgrade() { p.refresh_status() }));
+        *self.sigs.borrow_mut() = ids;
+    }
+
+    /// Stop showing the current document (on close, or before showing another).
+    pub fn detach(self: &Rc<Self>) {
+        let old = self.sh();
+        for id in self.sigs.take() { old.buffer.disconnect(id); }
+        old.panes.borrow_mut().retain(|w| w.upgrade().is_some_and(|p| !Rc::ptr_eq(&p, self)));
+    }
+
+    /// Show `sh` instead of the current document.
+    fn attach(self: &Rc<Self>, sh: Rc<Shared>) {
+        self.detach();
+        self.edit_view.set_buffer(Some(&sh.buffer));
+        self.edit_view.set_editable(!sh.doc.borrow().read_only);
+        sh.panes.borrow_mut().push(Rc::downgrade(self));
+        self.reload_bar.set_visible(sh.bar_shown());
+        *self.shared.borrow_mut() = sh;
+        self.connect_buffer();
+        self.read_stale.set(true);
+        self.refresh_status();
+    }
+
+    pub fn sh(&self) -> Rc<Shared> {
+        self.shared.borrow().clone()
+    }
+
+    pub fn buf(&self) -> sourceview5::Buffer {
+        self.shared.borrow().buffer.clone()
+    }
+
+    pub fn path(&self) -> Option<PathBuf> {
+        self.shared.borrow().doc.borrow().path.clone()
+    }
+
+    /// Other panes showing the same document (not this one).
+    pub fn siblings(self: &Rc<Self>) -> Vec<Rc<Pane>> {
+        self.sh().panes().into_iter().filter(|p| !Rc::ptr_eq(p, self)).collect()
+    }
+
+    /// True if no other pane shows this document, so closing it would lose unsaved edits.
+    pub fn is_last_view(self: &Rc<Self>) -> bool {
+        self.siblings().is_empty()
+    }
+
+    pub fn set_link_handler(&self, f: impl Fn(Link, bool) + 'static) {
         *self.on_link.borrow_mut() = Some(Rc::new(f));
     }
 
     /// Called after a different document (or a new path) became current.
     pub fn set_path_handler(&self, f: impl Fn() + 'static) {
         *self.on_path.borrow_mut() = Some(Rc::new(f));
+    }
+
+    /// Called when the keyboard focus enters the pane.
+    pub fn set_focus_handler(&self, f: impl Fn() + 'static) {
+        *self.on_focus.borrow_mut() = Some(Rc::new(f));
     }
 
     fn path_changed(&self) {
@@ -202,7 +385,7 @@ impl Pane {
     }
 
     pub fn base_dir(&self) -> Option<PathBuf> {
-        self.doc.borrow().path.as_ref().and_then(|p| p.parent().map(|d| d.to_path_buf()))
+        self.path().and_then(|p| p.parent().map(|d| d.to_path_buf()))
     }
 
     /// Link target (if any) under a point in read-view widget coordinates.
@@ -217,13 +400,14 @@ impl Pane {
         let click = gtk4::GestureClick::new();
         click.set_button(1);
         let p = Rc::downgrade(self);
-        click.connect_released(move |_, _, x, y| {
+        click.connect_released(move |g, _, x, y| {
             let Some(p) = p.upgrade() else { return };
             if p.read_view.buffer().has_selection() { return; }
             let Some(dest) = p.link_at(x, y) else { return };
+            let ctrl = g.current_event_state().contains(gtk4::gdk::ModifierType::CONTROL_MASK);
             let target = links::resolve(p.base_dir().as_deref(), &dest);
             let h = p.on_link.borrow().clone();
-            if let Some(h) = h { h(target); }
+            if let Some(h) = h { h(target, ctrl); }
         });
         self.read_view.add_controller(click);
         let motion = gtk4::EventControllerMotion::new();
@@ -239,9 +423,16 @@ impl Pane {
     /// Links inside a table label (`<a href>`) go to the same handler as the page's links.
     fn wire_table_links(&self, label: &Label) {
         let (h, base) = (self.on_link.clone(), self.base_dir());
+        // activate-link carries no modifier state; remember it from the press.
+        let ctrl = Rc::new(Cell::new(false));
+        let press = gtk4::GestureClick::new();
+        press.set_propagation_phase(gtk4::PropagationPhase::Capture);
+        let c = ctrl.clone();
+        press.connect_pressed(move |g, _, _, _| c.set(g.current_event_state().contains(gtk4::gdk::ModifierType::CONTROL_MASK)));
+        label.add_controller(press);
         label.connect_activate_link(move |_, uri| {
             let h = h.borrow().clone();
-            if let Some(h) = h { h(links::resolve(base.as_deref(), uri)); }
+            if let Some(h) = h { h(links::resolve(base.as_deref(), uri), ctrl.replace(false)); }
             glib::Propagation::Stop
         });
     }
@@ -250,8 +441,9 @@ impl Pane {
     /// `cfg` is the effective config (zoom included). Colours need no re-render; a new
     /// character width or line-number setting does, because panel margins are pixels.
     pub fn apply_look(&self, th: &Theme, cfg: &Config) {
+        THEME.with(|t| *t.borrow_mut() = Some(th.clone()));
         render::install_tags(&self.read_view.buffer(), th);
-        set_scheme(&self.buffer, th);
+        set_scheme(&self.buf(), th);
         self.read_ov.set_style(cfg.code_line_numbers, &th.quote, &th.marker, &th.block_background);
         let desc = gtk4::pango::FontDescription::from_string(&format!("{}, monospace {}", cfg.font_family, cfg.font_size));
         let metrics = self.read_view.pango_context().metrics(Some(&desc), None);
@@ -281,93 +473,101 @@ impl Pane {
     }
 
     pub fn is_dirty(&self) -> bool {
-        self.buffer.is_modified()
+        self.buf().is_modified()
     }
 
-    /// Open a file from scratch (cursor and scroll at the top, read mode).
-    pub fn load(&self, path: &Path) -> std::io::Result<()> {
-        self.load_inner(path)?;
-        self.buffer.place_cursor(&self.buffer.start_iter());
+    /// Open a file from scratch (cursor and scroll at the top, read mode). If another
+    /// pane already shows it, this pane shows the same document. If other panes share
+    /// this pane's current document, they keep it and this pane gets a new one.
+    pub fn load(self: &Rc<Self>, path: &Path) -> std::io::Result<()> {
+        let abs = crate::document::normal_path(path);
+        let cur = self.sh();
+        match Shared::find(&abs) {
+            Some(other) if !Rc::ptr_eq(&other, &cur) => self.attach(other),
+            _ if !self.is_last_view() => {
+                let fresh = Shared::new();
+                fresh.read(&abs)?;
+                self.attach(fresh);
+                self.after_read();
+            }
+            _ => {
+                cur.read(&abs)?;
+                self.after_read();
+            }
+        }
+        self.history_limit();
+        self.read_stale.set(true);
         self.set_mode(Mode::Read);
-        self.arm_watcher();
+        self.scroll_to_source_line(0);
         self.path_changed();
         Ok(())
     }
 
-    fn load_inner(&self, path: &Path) -> std::io::Result<()> {
-        let (doc, text) = Document::load(path)?;
-        self.buffer.begin_irreversible_action();
-        self.buffer.set_text(&text);
-        self.buffer.end_irreversible_action();
-        self.buffer.set_modified(false);
-        self.edit_view.set_editable(!doc.read_only);
-        let mode = self.doc.borrow().mode;
-        *self.doc.borrow_mut() = Document { mode, ..doc };
-        self.missing.set(false);
-        self.reload_bar.set_visible(false);
-        Ok(())
+    fn after_read(&self) {
+        let sh = self.sh();
+        sh.buffer.place_cursor(&sh.buffer.start_iter());
+        sh.arm_watcher();
     }
 
-    /// Re-read the current file keeping mode, cursor and scroll (by source line).
+    fn history_limit(&self) {
+        let mut h = self.history.borrow_mut();
+        let n = h.len();
+        if n > 200 { h.drain(..n - 200); }
+    }
+
+    /// Re-read the current file keeping each pane's mode and scroll (by source line) and the cursor.
     pub fn reload(self: &Rc<Self>) -> std::io::Result<()> {
-        let Some(path) = self.doc.borrow().path.clone() else { return Ok(()) };
-        let line = self.top_source_line();
-        let cur = self.buffer.iter_at_offset(self.buffer.cursor_position());
+        let sh = self.sh();
+        let Some(path) = self.path() else { return Ok(()) };
+        let tops: Vec<(Rc<Pane>, u32)> = sh.panes().into_iter().map(|p| { let l = p.top_source_line(); (p, l) }).collect();
+        let cur = sh.buffer.iter_at_offset(sh.buffer.cursor_position());
         let (cl, cc) = (cur.line(), cur.line_offset());
-        self.load_inner(&path)?;
-        let it = self.buffer.iter_at_line_offset(cl, cc).unwrap_or_else(|| self.buffer.end_iter());
-        self.buffer.place_cursor(&it);
-        let mode = self.mode();
-        self.read_stale.set(true);
-        self.set_mode(mode);
-        self.scroll_to_source_line(line);
+        sh.read(&path)?;
+        let it = sh.buffer.iter_at_line_offset(cl, cc).unwrap_or_else(|| sh.buffer.end_iter());
+        sh.buffer.place_cursor(&it);
+        for (p, line) in tops {
+            p.read_stale.set(true);
+            p.show_mode(p.mode(), false);
+            p.scroll_to_source_line(line);
+        }
         Ok(())
     }
 
     /// "Keep mine": accept the disk version as the new baseline so the next
     /// save overwrites it, and a further change asks again.
     pub fn keep_mine(&self) {
-        let path = self.doc.borrow().path.clone();
+        let sh = self.sh();
+        let path = self.path();
         if let Some(p) = path {
-            self.doc.borrow_mut().stamp = FileStamp::of(&p).ok();
+            sh.doc.borrow_mut().stamp = FileStamp::of(&p).ok();
         }
-        self.missing.set(false);
-        self.reload_bar.set_visible(false);
+        sh.missing.set(false);
+        sh.set_bar(false);
         self.message("keeping your version; saving will overwrite the file on disk");
-    }
-
-    fn arm_watcher(&self) {
-        let path = self.doc.borrow().path.clone();
-        let tx = self.watch_tx.clone();
-        let w = path.and_then(|p| {
-            FileWatcher::new(&p, std::time::Duration::from_millis(150), move || {
-                let _ = tx.send_blocking(());
-            })
-            .map_err(|e| eprintln!("ghostmd: cannot watch file: {e}"))
-            .ok()
-        });
-        *self.watcher.borrow_mut() = w;
     }
 
     /// React to a possible change of the file on disk (watcher event or focus).
     pub fn check_disk(self: &Rc<Self>) {
+        let sh = self.sh();
         let (path, stamp) = {
-            let d = self.doc.borrow();
+            let d = sh.doc.borrow();
             (d.path.clone(), d.stamp)
         };
         let Some(path) = path else { return };
-        let disk = reconcile::probe(&path, stamp, self.missing.get());
-        match reconcile::decide(self.is_dirty(), disk, self.missing.get(), self.reload_bar.is_visible()) {
+        let disk = reconcile::probe(&path, stamp, sh.missing.get());
+        match reconcile::decide(self.is_dirty(), disk, sh.missing.get(), sh.bar_shown()) {
             Action::Nothing => {}
             Action::AutoReload => match self.reload() {
-                Ok(()) => self.message("reloaded: file changed on disk"),
+                Ok(()) => for p in sh.panes() { p.message("reloaded: file changed on disk") },
                 Err(e) => self.message(&format!("reload failed: {e}")),
             },
-            Action::AskReload => self.reload_bar.set_visible(true),
+            Action::AskReload => sh.set_bar(true),
             Action::MarkMissing => {
-                self.missing.set(true);
-                self.message("file deleted or moved on disk; Ctrl+S recreates it");
-                self.refresh_status();
+                sh.missing.set(true);
+                for p in sh.panes() {
+                    p.message("file deleted or moved on disk; Ctrl+S recreates it");
+                    p.refresh_status();
+                }
             }
         }
     }
@@ -390,10 +590,7 @@ impl Pane {
 
     /// Source line at the top of the visible area, in the current mode.
     pub fn top_source_line(&self) -> u32 {
-        let view: &TextView = match self.mode() {
-            Mode::Edit => self.edit_view.upcast_ref(),
-            Mode::Read => &self.read_view,
-        };
+        let view = self.view_for(self.mode());
         let y = view.visible_rect().y();
         let (iter, _) = view.line_at_y(y);
         let line = iter.line().max(0) as u32;
@@ -446,9 +643,11 @@ impl Pane {
             Mode::Read => self.rendered.borrow().map.to_buf(line),
         };
         let iter = buf.iter_at_line(l as i32).unwrap_or_else(|| buf.end_iter());
-        let mark = match buf.mark("ghostmd-scroll") {
+        // A mark per pane: in edit mode the buffer is shared with other panes.
+        let name = format!("ghostmd-scroll-{:p}", self as *const Pane);
+        let mark = match buf.mark(&name) {
             Some(m) => { buf.move_mark(&m, &iter); m }
-            None => buf.create_mark(Some("ghostmd-scroll"), &iter, true),
+            None => buf.create_mark(Some(&name), &iter, true),
         };
         view.scroll_to_mark(&mark, 0.0, true, 0.0, 0.0);
         if let Some(adj) = gtk4::prelude::ScrollableExt::vadjustment(view) {
@@ -461,7 +660,7 @@ impl Pane {
     }
 
     pub fn mode(&self) -> Mode {
-        self.doc.borrow().mode
+        self.mode.get()
     }
 
     pub fn toggle_mode(self: &Rc<Self>) {
@@ -474,8 +673,9 @@ impl Pane {
     /// Rebuild the read buffer if the source or the code look changed since the last render.
     fn render_if_stale(&self) {
         if self.read_stale.replace(false) {
-            let text = self.buffer.text(&self.buffer.start_iter(), &self.buffer.end_iter(), false);
-            let base: Option<PathBuf> = self.doc.borrow().path.as_ref().and_then(|p| p.parent().map(|d| d.to_path_buf()));
+            let buf = self.buf();
+            let text = buf.text(&buf.start_iter(), &buf.end_iter(), false);
+            let base = self.base_dir();
             let rb = self.read_view.buffer();
             let t = std::time::Instant::now();
             *self.rendered.borrow_mut() = render::render(&rb, &self.read_view, &text, base.as_deref(), self.look.get());
@@ -491,43 +691,46 @@ impl Pane {
     }
 
     fn set_mode(&self, mode: Mode) {
-        self.doc.borrow_mut().mode = mode;
+        self.show_mode(mode, true);
+    }
+
+    /// Switch the visible view; `focus` moves the keyboard focus into it.
+    fn show_mode(&self, mode: Mode, focus: bool) {
+        self.mode.set(mode);
         match mode {
             Mode::Read => {
                 self.render_if_stale();
                 self.stack.set_visible_child_name("read");
-                self.read_view.grab_focus();
             }
-            Mode::Edit => {
-                self.stack.set_visible_child_name("edit");
-                self.edit_view.grab_focus();
-            }
+            Mode::Edit => self.stack.set_visible_child_name("edit"),
         }
+        if focus { self.focus_view(); }
         self.refresh_status();
     }
 
     pub fn save(&self, force: bool) -> SaveOutcome {
+        let sh = self.sh();
         let (path, stamp, ro) = {
-            let d = self.doc.borrow();
+            let d = sh.doc.borrow();
             (d.path.clone(), d.stamp, d.read_only)
         };
         if ro {
             return SaveOutcome::Failed("file is not valid UTF-8; opened read-only to avoid corrupting it".into());
         }
         let Some(path) = path else { return SaveOutcome::NeedPath };
-        let was_missing = self.missing.get();
+        let was_missing = sh.missing.get();
         if was_missing && !force {
             return SaveOutcome::Missing;
         }
-        let text = self.buffer.text(&self.buffer.start_iter(), &self.buffer.end_iter(), false);
+        let text = sh.buffer.text(&sh.buffer.start_iter(), &sh.buffer.end_iter(), false);
         match save::write_atomic(&path, text.as_bytes(), if force { None } else { stamp }) {
             Ok(st) => {
-                self.doc.borrow_mut().stamp = Some(st);
-                self.buffer.set_modified(false);
-                self.missing.set(false);
-                self.reload_bar.set_visible(false);
+                sh.doc.borrow_mut().stamp = Some(st);
+                sh.buffer.set_modified(false);
+                sh.missing.set(false);
+                sh.set_bar(false);
                 if was_missing {
-                    self.arm_watcher(); // the directory may have been recreated
+                    sh.arm_watcher(); // the directory may have been recreated
                 }
                 SaveOutcome::Saved
             }
@@ -537,28 +740,34 @@ impl Pane {
     }
 
     pub fn save_as(&self, path: &Path) -> SaveOutcome {
+        let sh = self.sh();
         {
-            let mut d = self.doc.borrow_mut();
-            d.path = Some(path.to_path_buf());
+            let abs = crate::document::normal_path(path);
+            let mut d = sh.doc.borrow_mut();
+            d.path = Some(abs);
             d.stamp = None;
         }
-        self.read_stale.set(true);
         let out = self.save(true);
-        self.arm_watcher();
-        self.path_changed();
+        sh.arm_watcher();
+        for p in sh.panes() {
+            p.read_stale.set(true);
+            p.refresh_status();
+            p.path_changed();
+        }
         out
     }
 
     pub fn refresh_status(&self) {
-        let d = self.doc.borrow();
-        let name = d.path.as_ref().map(|p| p.display().to_string()).unwrap_or_else(|| "[no file]".into());
+        let sh = self.sh();
+        let d = sh.doc.borrow();
+        let name = d.path.as_ref().map(|p| tilde(p)).unwrap_or_else(|| "[no file]".into());
         let mut s = name;
-        if self.buffer.is_modified() { s.push_str(" ●"); }
+        if sh.buffer.is_modified() { s.push_str(" ●"); }
         if d.read_only { s.push_str(" (read-only: not UTF-8)"); }
-        if self.missing.get() { s.push_str(" [missing on disk]"); }
+        if sh.missing.get() { s.push_str(" [missing on disk]"); }
         self.path_label.set_text(&s);
-        self.mode_label.set_text(d.mode.label());
-        let it = self.buffer.iter_at_offset(self.buffer.cursor_position());
+        self.mode_label.set_text(self.mode().label());
+        let it = sh.buffer.iter_at_offset(sh.buffer.cursor_position());
         self.pos_label.set_text(&format!("{}:{}", it.line() + 1, it.line_offset() + 1));
     }
 }
@@ -575,7 +784,7 @@ pub(crate) mod tests {
         let pane = Pane::new();
         pane.load(&p).unwrap();
         assert!(!pane.is_dirty());
-        pane.buffer.insert(&mut pane.buffer.end_iter(), "added \u{e9}\n");
+        pane.buf().insert(&mut pane.buf().end_iter(), "added \u{e9}\n");
         assert!(pane.is_dirty());
         assert!(matches!(pane.save(false), SaveOutcome::Saved));
         assert!(!pane.is_dirty());
@@ -583,18 +792,18 @@ pub(crate) mod tests {
         // external change, then a save must be refused and leave the disk alone
         std::thread::sleep(std::time::Duration::from_millis(20));
         fs::write(&p, "external").unwrap();
-        pane.buffer.insert(&mut pane.buffer.end_iter(), "more");
+        pane.buf().insert(&mut pane.buf().end_iter(), "more");
         assert!(matches!(pane.save(false), SaveOutcome::Conflict));
         assert_eq!(fs::read(&p).unwrap(), b"external");
         assert!(pane.is_dirty());
         assert!(matches!(pane.save(true), SaveOutcome::Saved));
         // undo works after load (load is not an undo step)
-        pane.buffer.undo();
+        pane.buf().undo();
         fs::remove_file(&p).unwrap();
     }
 
     fn buf_text(pane: &Pane) -> String {
-        pane.buffer.text(&pane.buffer.start_iter(), &pane.buffer.end_iter(), false).to_string()
+        pane.buf().text(&pane.buf().start_iter(), &pane.buf().end_iter(), false).to_string()
     }
 
     /// External-change handling: clean reload, dirty bar, keep mine, deleted file.
@@ -612,7 +821,7 @@ pub(crate) mod tests {
         assert!(!pane.is_dirty() && !pane.reload_bar.is_visible());
 
         // dirty buffer: bar, text untouched
-        pane.buffer.insert(&mut pane.buffer.end_iter(), "mine\n");
+        pane.buf().insert(&mut pane.buf().end_iter(), "mine\n");
         std::thread::sleep(std::time::Duration::from_millis(20));
         fs::write(&p, "three from disk\n").unwrap();
         pane.check_disk();
@@ -625,7 +834,7 @@ pub(crate) mod tests {
         assert_eq!(fs::read_to_string(&p).unwrap(), "two changed\nmine\n");
 
         // dirty + change + Reload takes the disk version
-        pane.buffer.insert(&mut pane.buffer.end_iter(), "x");
+        pane.buf().insert(&mut pane.buf().end_iter(), "x");
         std::thread::sleep(std::time::Duration::from_millis(20));
         fs::write(&p, "disk wins\n").unwrap();
         pane.check_disk();
@@ -637,13 +846,13 @@ pub(crate) mod tests {
         // deleted: marked missing, save asks, forced save recreates
         fs::remove_file(&p).unwrap();
         pane.check_disk();
-        assert!(pane.missing.get());
+        assert!(pane.sh().missing.get());
         assert_eq!(buf_text(&pane), "disk wins\n", "buffer kept");
         assert!(matches!(pane.save(false), SaveOutcome::Missing));
         assert!(!p.exists());
         assert!(matches!(pane.save(true), SaveOutcome::Saved));
         assert_eq!(fs::read_to_string(&p).unwrap(), "disk wins\n");
-        assert!(!pane.missing.get());
+        assert!(!pane.sh().missing.get());
         fs::remove_file(&p).unwrap();
     }
 

@@ -16,8 +16,10 @@ use std::path::PathBuf;
 use std::rc::{Rc, Weak};
 use std::time::Duration;
 
+/// One per application: every pane of every window is registered here, so a config
+/// reload or a zoom step reaches all of them.
 pub struct Live {
-    pane: Weak<Pane>,
+    panes: RefCell<Vec<Weak<Pane>>>,
     cfg: RefCell<Config>,
     zoom: RefCell<Zoom>,
     state: RefCell<State>,
@@ -33,7 +35,7 @@ impl Live {
         let delta = if (st.zoom_base - cfg.font_size).abs() < f64::EPSILON { st.zoom_delta } else { 0 };
         let writer = state_path.clone().map(|p| Writer::new(p, Duration::from_millis(400)));
         let live = Rc::new(Live {
-            pane: Rc::downgrade(pane),
+            panes: RefCell::new(vec![Rc::downgrade(pane)]),
             zoom: RefCell::new(Zoom::new(cfg.font_size, delta)),
             cfg: RefCell::new(cfg),
             state: RefCell::new(st),
@@ -44,6 +46,29 @@ impl Live {
         live.state.borrow_mut().zoom_delta = delta;
         live.apply();
         live
+    }
+
+    /// Panes still alive (dead ones are dropped from the list).
+    fn panes(&self) -> Vec<Rc<Pane>> {
+        let mut v = self.panes.borrow_mut();
+        v.retain(|w| w.strong_count() > 0);
+        v.iter().filter_map(Weak::upgrade).collect()
+    }
+
+    /// Add a pane (a new split or window) and give it the current look.
+    pub fn register(&self, pane: &Rc<Pane>) {
+        if self.panes().iter().any(|p| Rc::ptr_eq(p, pane)) {
+            return;
+        }
+        self.panes.borrow_mut().push(Rc::downgrade(pane));
+        let mut eff = self.cfg.borrow().clone();
+        eff.font_size = self.zoom.borrow().size();
+        pane.apply_look(&Theme::from_config(&eff), &eff);
+    }
+
+    /// A status-line message in every pane.
+    pub fn message(&self, text: &str) {
+        for p in self.panes() { p.message(text); }
     }
 
     pub fn config(&self) -> Config {
@@ -81,8 +106,9 @@ impl Live {
         let mut eff = self.cfg.borrow().clone();
         eff.font_size = self.zoom.borrow().size();
         style::apply(&eff);
-        if let Some(pane) = self.pane.upgrade() {
-            pane.apply_look(&Theme::from_config(&eff), &eff);
+        let th = Theme::from_config(&eff);
+        for pane in self.panes() {
+            pane.apply_look(&th, &eff);
         }
     }
 
@@ -100,13 +126,13 @@ impl Live {
             s.zoom_delta = delta;
             s.zoom_base = base;
         });
-        let Some(pane) = self.pane.upgrade() else { return };
+        let panes = self.panes();
         if changed {
-            let line = pane.top_source_line();
+            let lines: Vec<u32> = panes.iter().map(|p| p.top_source_line()).collect();
             self.apply();
-            pane.scroll_to_source_line(line);
+            for (p, line) in panes.iter().zip(lines) { p.scroll_to_source_line(line); }
         }
-        pane.message_for(&format!("{size} pt"), 2);
+        for p in &panes { p.message_for(&format!("{size} pt"), 2); }
     }
 
     /// Ctrl+plus / Ctrl+minus: one point, clamped.
@@ -158,11 +184,11 @@ pub fn start_at(pane: &Rc<Pane>, path: PathBuf, state_path: Option<PathBuf>) -> 
     } else if loaded.created {
         pane.message(&format!("wrote default config to {}", path.display()));
     }
-    watch(pane, &live, path);
+    watch(&live, path);
     live
 }
 
-fn watch(pane: &Rc<Pane>, live: &Rc<Live>, path: PathBuf) {
+fn watch(live: &Rc<Live>, path: PathBuf) {
     let (tx, rx) = async_channel::unbounded::<()>();
     let watcher = FileWatcher::new(&path, Duration::from_millis(200), move || {
         let _ = tx.send_blocking(());
@@ -174,18 +200,17 @@ fn watch(pane: &Rc<Pane>, live: &Rc<Live>, path: PathBuf) {
             return;
         }
     };
-    let weak = Rc::downgrade(pane);
-    let live = live.clone(); // Live only holds the pane weakly, so no cycle
+    let live = live.clone();
     glib::spawn_future_local(async move {
-        let _keep_alive = watcher; // dropped when the pane is gone
+        let _keep_alive = watcher; // dropped once no pane is left
         while rx.recv().await.is_ok() {
-            let Some(pane) = weak.upgrade() else { break };
+            if live.panes().is_empty() { break; }
             let loaded = config::load(&path);
             live.reload(loaded.config);
             match (loaded.error, loaded.note) {
-                (Some(e), _) => pane.message(&format!("{e} (using defaults)")),
-                (None, Some(n)) => pane.message(&n),
-                (None, None) => pane.message("config reloaded"),
+                (Some(e), _) => live.message(&format!("{e} (using defaults)")),
+                (None, Some(n)) => live.message(&n),
+                (None, None) => live.message("config reloaded"),
             }
         }
     });

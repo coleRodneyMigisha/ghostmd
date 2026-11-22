@@ -10,7 +10,9 @@ pub struct Cli {
     pub measure: bool,
     /// Start in edit mode.
     pub edit: bool,
-    /// Files in the order given. Only the first is opened.
+    /// Always open a separate window (and a separate process), never the running ghostmd.
+    pub new_window: bool,
+    /// Files in the order given; each opens in its own split.
     pub files: Vec<PathBuf>,
 }
 
@@ -42,6 +44,7 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Cli {
             "--help" | "-h" => cli.help = true,
             "--measure" => cli.measure = true,
             "--edit" => cli.edit = true,
+            "--new-window" => cli.new_window = true,
             _ => {}
         }
     }
@@ -50,13 +53,17 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Cli {
 
 pub const HELP: &str = "ghostmd - a quiet Markdown viewer and editor
 
-Usage: ghostmd [--edit] [FILE...]
+Usage: ghostmd [--edit] [--new-window] [FILE...]
 
-Opens the first FILE (further files are ignored with a message). Ctrl+E toggles
-reading and editing, Ctrl+O opens, Ctrl+S saves, Ctrl+Q quits.
+Opens each FILE in its own split. If ghostmd is already running, the files open
+there, to the right of the focused pane (a file already open just gets the focus);
+a window holds at most 9 panes, then a new window opens. Ctrl+E toggles reading
+and editing, Ctrl+O opens, Ctrl+S saves, Ctrl+Shift+O / Ctrl+Shift+E split,
+Ctrl+Shift+W closes a pane, Ctrl+Q closes the window.
 
 Options:
-  --edit       start in edit mode
+  --edit        open the files in edit mode
+  --new-window  a separate window and process, not the running ghostmd
   -V, --version
   -h, --help
 ";
@@ -87,8 +94,8 @@ mod tests {
     fn flags() {
         assert!(p(&["--version"]).version && p(&["-V"]).version);
         assert!(p(&["--help"]).help);
-        let c = p(&["--edit", "--measure", "--unknown", "x.md"]);
-        assert!(c.edit && c.measure);
+        let c = p(&["--edit", "--measure", "--unknown", "--new-window", "x.md"]);
+        assert!(c.edit && c.measure && c.new_window);
         assert_eq!(c.files, vec![PathBuf::from("x.md")]);
     }
 

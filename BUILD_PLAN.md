@@ -1,6 +1,6 @@
 # ghostmd — Build Plan
 
-Status: **first increment built 21 Nov 2026 (checklist items 1-12 done; see DECISIONS.md outcomes and RESEARCH.md section 7).** Last updated 2026-11-18 (build day: Saturday 2026-11-21).
+Status: **first increment built 21 Nov 2026; M2, M3, M7, M8 done 22 Nov; M4 (split panes) done 22 Nov 2026, with one running instance (D-035, D-036). M5 and M6 left out for now (D-037).** Last updated 2026-11-18 (build day: Saturday 2026-11-21).
 
 Legend: **[V]** verified on this machine or from a source listed in RESEARCH.md; **[A]** assumption, to be tested.
 
@@ -107,9 +107,9 @@ Order changed from the brief: **M5 and M6 shift after M4** as written, but the P
 |---|---|---|
 | M2 finish | Tables, images, links, nested lists, long-doc check | 1 session |
 | M3 finish | External-change watcher (`notify`), reload prompt, deleted/moved file handling | 1 session |
-| M4 splits | Recursive `GtkPaned` tree, Ctrl+Shift+arrows focus, close guards | 1 session |
-| M5 index | Walker with ignore list, background thread, mtime/size incremental; decide SQLite vs flat file with a measurement | 1–2 sessions |
-| M6 navigator | Command parser + output renderer, 8 commands, restricted to read-only filesystem ops | 1 session |
+| M4 splits | **Done 22 Nov 2026.** Recursive `GtkPaned` tree, Ghostty keys (Ctrl+Alt+arrows focus), close guards, shared documents, 9 panes per window (D-035) | 1 session |
+| M5 index | **Left out (D-037).** Walker with ignore list, background thread, mtime/size incremental; decide SQLite vs flat file with a measurement | 1–2 sessions |
+| M6 navigator | **Left out (D-037).** Command parser + output renderer, 8 commands, restricted to read-only filesystem ops | 1 session |
 | M7 | TOML config, theme, font, panel toggles | 1 session |
 | M8 | Release build, measurements, `.deb` or install script, usage doc | 1 session |
 
