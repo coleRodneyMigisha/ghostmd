@@ -82,7 +82,7 @@ impl Live {
         eff.font_size = self.zoom.borrow().size();
         style::apply(&eff);
         if let Some(pane) = self.pane.upgrade() {
-            pane.apply_theme(&Theme::from_config(&eff));
+            pane.apply_look(&Theme::from_config(&eff), &eff);
         }
     }
 

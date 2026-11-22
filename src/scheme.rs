@@ -55,14 +55,48 @@ thread_local! {
 
 /// Write the scheme (only if its text changed) and return the scheme to use.
 pub fn install(t: &Theme) -> Option<sourceview5::StyleScheme> {
+    put(ID, &xml(t))
+}
+
+pub const PROBE_ID: &str = "ghostmd-probe";
+
+/// The probe scheme: each highlight class's style ids get that class's sentinel
+/// colour, nothing else is styled (see `highlight`).
+pub fn probe_xml() -> String {
+    let mut s = format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<style-scheme id=\"{PROBE_ID}\" _name=\"ghostmd probe\" version=\"1.0\">\n");
+    for c in crate::highlight::CLASSES {
+        for id in c.style_ids() {
+            s.push_str(&format!("  <style name=\"{id}\" foreground=\"{}\"/>\n", c.probe_color()));
+        }
+    }
+    s.push_str("</style-scheme>\n");
+    s
+}
+
+thread_local! {
+    static PROBE: std::cell::RefCell<Option<sourceview5::StyleScheme>> = const { std::cell::RefCell::new(None) };
+}
+
+pub fn probe() -> Option<sourceview5::StyleScheme> {
+    PROBE.with(|p| {
+        let mut p = p.borrow_mut();
+        if p.is_none() {
+            *p = put(PROBE_ID, &probe_xml());
+        }
+        p.clone()
+    })
+}
+
+/// Write scheme `id` under the cache dir if its text changed, register the dir once,
+/// and look the scheme up.
+fn put(id: &str, text: &str) -> Option<sourceview5::StyleScheme> {
     let dir = dir()?;
-    let file = dir.join(format!("{ID}.xml"));
-    let text = xml(t);
+    let file = dir.join(format!("{id}.xml"));
     let changed = fs::read_to_string(&file).map_or(true, |old| old != text);
     if changed {
         fs::create_dir_all(&dir).ok()?;
-        let tmp = dir.join(format!("{ID}.xml.tmp"));
-        fs::write(&tmp, &text).ok()?;
+        let tmp = dir.join(format!("{id}.xml.tmp"));
+        fs::write(&tmp, text).ok()?;
         fs::rename(&tmp, &file).ok()?;
     }
     let mgr = sourceview5::StyleSchemeManager::default();
@@ -72,7 +106,7 @@ pub fn install(t: &Theme) -> Option<sourceview5::StyleScheme> {
     if changed {
         mgr.force_rescan();
     }
-    mgr.scheme(ID)
+    mgr.scheme(id)
 }
 
 #[cfg(test)]

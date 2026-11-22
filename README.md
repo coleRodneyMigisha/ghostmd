@@ -41,7 +41,9 @@ ghostmd "my notes/day one.md"
 | Ctrl+0 | back to the `font_size` of the config |
 | Ctrl+mouse wheel | zoom, same steps (wheel up is bigger) |
 
-Reading mode renders headings, emphasis, inline code, code blocks, nested lists, task lists, block quotes, tables (as aligned box-drawn text) and local images. Clicking a link opens it: relative `.md` links open in ghostmd, anything else (web, mail, other files) in the default application.
+Reading mode renders headings, emphasis, inline code, code blocks, nested lists, task lists, block quotes, tables (as aligned box-drawn text) and local images.
+
+Code blocks look like an editor pane: a full-width panel, syntax highlighting by the fence's language (GtkSourceView's language definitions; `sh`, `bash`, `py`, `rs`, `js`, `ts`, `yml` and other common aliases work), and the language name as a small label in the top-right corner. A block with no language, or one GtkSourceView does not know, is plain text in the same panel; ghostmd never guesses from the content. Long lines wrap: the wrapped part starts under the line's own indentation and a `↪` in the gutter marks it. The label, the `↪` and the optional line numbers (`code_line_numbers = true`) are drawn, not part of the text, so copying a line gives back the single line as written. Code colours come from the theme: keywords use `heading`, strings `code`, comments `quote` (italic), types `link`, functions `accent`, numbers and constants `marker`, built-ins `rule`, escapes `warning`. Each is raised to 4.5:1 contrast on `block_background` if needed. Clicking a link opens it: relative `.md` links open in ghostmd, anything else (web, mail, other files) in the default application.
 
 If the file changes on disk: a clean buffer reloads by itself within about a second; with unsaved edits a bar asks "Reload / Keep mine". If it is deleted or moved, the buffer stays, the status line says so, and Ctrl+S offers to recreate it.
 
@@ -78,6 +80,7 @@ The zoom changes the text in reading and editing views and the status line (the 
 | `padding` | `16` | horizontal padding in pixels (vertical is half), 0 to 200 |
 | `cursor_blink` | `false` | blinking cursor |
 | `show_hidden` | `false` | show hidden files and folders in the side panel |
+| `code_line_numbers` | `false` | line numbers beside code blocks in reading mode (never copied) |
 | `ghostty_theme` | unset | name of a Ghostty theme to take the dark colours from; `"none"` ignores Ghostty |
 | `[colors]` | none | optional `#rgb` / `#rrggbb` overrides: `background foreground accent heading link code code_background block block_background quote rule marker status_background status_foreground selection_background selection_foreground warning` |
 

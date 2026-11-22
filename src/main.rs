@@ -1,6 +1,7 @@
 mod document;
 #[cfg(test)]
 mod gtk_suite;
+mod highlight;
 mod browse;
 mod cli;
 mod config;
@@ -9,6 +10,7 @@ mod ghostty;
 mod links;
 mod live_config;
 mod pane;
+mod readview;
 mod reconcile;
 mod render;
 mod save;

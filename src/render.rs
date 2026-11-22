@@ -45,11 +45,11 @@ pub fn install_tags(buf: &TextBuffer, th: &Theme) {
         g.set_foreground(Some(&th.code));
     });
     mk("codeblock", &|g| {
-        g.set_background(Some(&th.block_background));
+        // The panel background is drawn by the read view as one rectangle (gutter included).
         g.set_foreground(Some(&th.block));
-        g.set_left_margin(20);
+        g.set_pixels_above_lines(0);
         g.set_pixels_below_lines(0);
-        g.set_wrap_mode(gtk4::WrapMode::None);
+        g.set_wrap_mode(gtk4::WrapMode::WordChar);
     });
     mk("quote", &|g| {
         g.set_foreground(Some(&th.quote));
@@ -62,6 +62,71 @@ pub fn install_tags(buf: &TextBuffer, th: &Theme) {
         g.set_foreground(Some(&th.foreground));
     });
     mk("marker", &|g| g.set_foreground(Some(&th.marker)));
+    // Created after "codeblock", so they win over its foreground.
+    for c in crate::highlight::CLASSES {
+        mk(c.tag(), &|g| {
+            g.set_foreground(Some(&c.color(th)));
+            if c == crate::highlight::Class::Comment {
+                g.set_style(pango::Style::Italic);
+            }
+        });
+    }
+}
+
+/// What the code panels depend on besides colours: the width of one character of
+/// the current font (pixels) and whether line numbers are drawn. A change re-renders.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CodeLook {
+    pub cw: i32,
+    pub numbers: bool,
+}
+
+impl Default for CodeLook {
+    fn default() -> Self {
+        CodeLook { cw: 8, numbers: false }
+    }
+}
+
+/// Horizontal layout of one code panel, in pixels from the text area's left edge.
+/// The panel spans from `base` to the right edge. Gutter: [base + pad, num_right] line numbers, then the wrap sign at `wrap_x`,
+/// then the code at `text_x`. Wrapped rows start at `text_x` plus the line's indent.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Geom {
+    pub base: i32,
+    pub num_right: i32,
+    pub wrap_x: i32,
+    pub text_x: i32,
+}
+
+pub fn geom(base: i32, digits: u32, look: CodeLook) -> Geom {
+    let cw = look.cw.max(1);
+    let num_right = base + cw + if look.numbers { digits as i32 * cw } else { 0 };
+    let wrap_x = num_right + if look.numbers { cw } else { 0 };
+    Geom { base, num_right, wrap_x, text_x: wrap_x + 2 * cw }
+}
+
+/// Columns of leading whitespace (tabs to the next multiple of 8, as GTK draws them).
+pub fn indent_cols(line: &str) -> i32 {
+    let mut col = 0;
+    for ch in line.chars() {
+        match ch {
+            ' ' => col += 1,
+            '\t' => col = (col / 8 + 1) * 8,
+            _ => break,
+        }
+    }
+    col.min(64)
+}
+
+/// One rendered code block, for the overlay that draws its gutter and label.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Panel {
+    /// First and last buffer line (inclusive).
+    pub first: i32,
+    pub last: i32,
+    /// The fence's language word as written, if any.
+    pub label: Option<String>,
+    pub geom: Geom,
 }
 
 /// Indent tag for a quote depth `q` and list depth `d`, created on first use.
@@ -91,6 +156,7 @@ pub struct LinkSpan {
 pub struct Rendered {
     pub links: Vec<LinkSpan>,
     pub map: ScrollMap,
+    pub panels: Vec<Panel>,
 }
 
 struct Ctx<'a> {
@@ -102,6 +168,9 @@ struct Ctx<'a> {
     quote: u32,
     lists: Vec<Option<u64>>,
     in_code: bool,
+    code: String,
+    code_info: Option<String>,
+    look: CodeLook,
     // tables
     in_table: bool,
     rows: Vec<Vec<String>>,
@@ -166,7 +235,7 @@ impl Ctx<'_> {
         } else if self.in_table {
             self.cell.push_str(s);
         } else if self.in_code {
-            self.ins(s, &["codeblock"]);
+            self.code.push_str(s);
         } else {
             self.ins(s, &[]);
         }
@@ -190,6 +259,60 @@ impl Ctx<'_> {
             }
         }
         self.ins(&format!("[image: {alt}]"), &["marker"]);
+    }
+
+    /// A tag by name, created with `f` on first use (names carry the values).
+    fn lazy_tag(&self, name: &str, f: impl FnOnce(&TextTag)) -> String {
+        let table = self.buf.tag_table();
+        if table.lookup(name).is_none() {
+            let tag = TextTag::new(Some(name));
+            f(&tag);
+            table.add(&tag);
+        }
+        name.to_string()
+    }
+
+    /// Emit the collected code block as a panel: one paragraph per source line, so a
+    /// copy gives the code back unchanged; wrapping and the gutter are layout only.
+    fn finish_code(&mut self) {
+        let code = std::mem::take(&mut self.code).replace("\r\n", "\n");
+        let code = code.strip_suffix('\n').unwrap_or(&code).to_string();
+        let info = self.code_info.take();
+        let lines: Vec<&str> = code.split('\n').collect();
+        let cw = self.look.cw.max(1);
+        let base = (18 * self.quote.min(6) + 22 * self.lists.len().min(8) as u32) as i32;
+        let digits = lines.len().to_string().len().max(2) as u32;
+        let g = geom(base, digits, self.look);
+        let label = info.as_deref().and_then(|i| i.split(|c: char| c.is_whitespace() || c == ',' || c == '{').next()).filter(|w| !w.is_empty()).map(str::to_string);
+        let first = self.buf.end_iter().line();
+        let start = self.buf.end_iter().offset();
+        let top = if label.is_some() { (cw * 9) / 4 } else { cw };
+        let top_tag = self.lazy_tag(&format!("cbt{top}"), |t| t.set_pixels_above_lines(top));
+        let bot = cw / 2 + 2;
+        let bot_tag = self.lazy_tag(&format!("cbb{bot}"), |t| t.set_pixels_below_lines(bot));
+        let n = lines.len();
+        for (i, l) in lines.iter().enumerate() {
+            let ws = indent_cols(l) * cw;
+            let margin = self.lazy_tag(&format!("cbl{}_{ws}_{cw}", g.text_x), |t| {
+                // Pango's negative indent hangs: first row at the margin, wrapped rows `ws` further.
+                t.set_left_margin(g.text_x);
+                t.set_indent(-ws);
+                t.set_right_margin(cw);
+            });
+            let mut tags = vec!["codeblock".to_string(), margin];
+            if i == 0 { tags.push(top_tag.clone()); }
+            if i + 1 == n { tags.push(bot_tag.clone()); }
+            let refs: Vec<&str> = tags.iter().map(|s| s.as_str()).collect();
+            let mut it = self.buf.end_iter();
+            self.buf.insert_with_tags_by_name(&mut it, &format!("{l}\n"), &refs);
+        }
+        if let Some(lang) = info.as_deref().and_then(crate::highlight::language) {
+            for (s, e, c) in crate::highlight::spans(&lang, &code) {
+                let (a, b) = (self.buf.iter_at_offset(start + s), self.buf.iter_at_offset(start + e));
+                self.buf.apply_tag_by_name(c.tag(), &a, &b);
+            }
+        }
+        self.out.panels.push(Panel { first, last: first + n as i32 - 1, label, geom: g });
     }
 
     fn finish_table(&mut self) {
@@ -231,7 +354,7 @@ impl Ctx<'_> {
     }
 }
 
-pub fn render(buf: &TextBuffer, view: &TextView, src: &str, base: Option<&Path>) -> Rendered {
+pub fn render(buf: &TextBuffer, view: &TextView, src: &str, base: Option<&Path>, look: CodeLook) -> Rendered {
     buf.set_text("");
     let mut line_starts = vec![0usize];
     line_starts.extend(src.bytes().enumerate().filter(|(_, b)| *b == b'\n').map(|(i, _)| i + 1));
@@ -243,6 +366,7 @@ pub fn render(buf: &TextBuffer, view: &TextView, src: &str, base: Option<&Path>)
     let mut c = Ctx {
         buf, view, base,
         inline: vec![], heading: None, quote: 0, lists: vec![], in_code: false,
+        code: String::new(), code_info: None, look,
         in_table: false, rows: vec![], row: vec![], cell: String::new(), image: None,
         link: None, out: Rendered::default(), line_starts,
     };
@@ -266,11 +390,11 @@ pub fn render(buf: &TextBuffer, view: &TextView, src: &str, base: Option<&Path>)
                     c.ensure_newline();
                     c.anchor_start(range.start);
                     c.in_code = true;
-                    if let CodeBlockKind::Fenced(l) = kind {
-                        if !l.is_empty() {
-                            c.ins(&format!("{l}\n"), &["codeblock", "marker"]);
-                        }
-                    }
+                    c.code.clear();
+                    c.code_info = match kind {
+                        CodeBlockKind::Fenced(l) if !l.trim().is_empty() => Some(l.to_string()),
+                        _ => None,
+                    };
                 }
                 Tag::List(start) => c.lists.push(start),
                 Tag::Item => {
@@ -299,7 +423,7 @@ pub fn render(buf: &TextBuffer, view: &TextView, src: &str, base: Option<&Path>)
                 TagEnd::Heading(_) => { c.ins("\n", &[]); c.heading = None; c.anchor_end(range.end); }
                 TagEnd::Paragraph => { c.ins("\n", &[]); c.anchor_end(range.end); }
                 TagEnd::BlockQuote(_) => c.quote = c.quote.saturating_sub(1),
-                TagEnd::CodeBlock => { c.ensure_newline(); c.anchor_end(range.end); c.in_code = false; c.ins("\n", &[]); }
+                TagEnd::CodeBlock => { c.in_code = false; c.finish_code(); c.anchor_end(range.end); c.ins("\n", &[]); }
                 TagEnd::List(_) => { c.lists.pop(); if c.lists.is_empty() { c.ensure_newline(); } }
                 TagEnd::Item => { c.ensure_newline(); c.anchor_end(range.end); }
                 TagEnd::Link => {
@@ -334,4 +458,22 @@ pub fn render(buf: &TextBuffer, view: &TextView, src: &str, base: Option<&Path>)
         }
     }
     c.out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn geometry_and_indent() {
+        let g = geom(0, 2, CodeLook { cw: 8, numbers: false });
+        assert_eq!(g, Geom { base: 0, num_right: 8, wrap_x: 8, text_x: 24 });
+        let g = geom(22, 3, CodeLook { cw: 8, numbers: true });
+        assert_eq!((g.num_right, g.wrap_x, g.text_x), (22 + 8 + 24, 22 + 8 + 24 + 8, 22 + 8 + 24 + 8 + 16));
+        assert_eq!(indent_cols("    x"), 4);
+        assert_eq!(indent_cols("\tx"), 8);
+        assert_eq!(indent_cols("  \tx"), 8);
+        assert_eq!(indent_cols("x  "), 0);
+        assert_eq!(indent_cols(&" ".repeat(100)), 64);
+    }
 }

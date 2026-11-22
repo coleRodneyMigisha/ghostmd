@@ -38,6 +38,8 @@ pub struct Config {
     pub ghostty_theme: Option<String>,
     /// Show hidden files and folders in the side panel.
     pub show_hidden: bool,
+    /// Line numbers in the gutter of code blocks in reading mode (never copied).
+    pub code_line_numbers: bool,
     /// True when `font_size` came from this file (not the default or the Ghostty hint).
     #[serde(skip)]
     pub font_size_explicit: bool,
@@ -58,6 +60,7 @@ impl Default for Config {
             colors: Colors::default(),
             ghostty_theme: None,
             show_hidden: false,
+            code_line_numbers: false,
             font_size_explicit: false,
             dark_base: None,
         }
@@ -94,6 +97,14 @@ cursor_blink = false
 
 # Show hidden files and folders in the side panel (Ctrl+B).
 show_hidden = false
+
+# Line numbers beside code blocks in reading mode. Drawn, not part of the text:
+# copying code never includes them.
+code_line_numbers = false
+
+# Code colours come from the palette below: keywords = heading, strings = code,
+# comments = quote, types = link, functions = accent, numbers = marker,
+# built-ins = rule, escapes = warning.
 
 # Colour overrides, "#rgb" or "#rrggbb". Uncomment to change a colour of the chosen theme.
 [colors]

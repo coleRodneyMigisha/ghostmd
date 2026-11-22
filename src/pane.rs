@@ -4,7 +4,9 @@
 
 use crate::document::{Document, FileStamp, Mode};
 use crate::links::{self, Link};
-use crate::render::{self, Rendered};
+use crate::config::Config;
+use crate::readview::ReadView;
+use crate::render::{self, CodeLook, Rendered};
 use crate::theme::Theme;
 use crate::reconcile::{self, Action};
 use crate::watch::FileWatcher;
@@ -22,6 +24,9 @@ pub struct Pane {
     pub buffer: sourceview5::Buffer,
     edit_view: sourceview5::View,
     read_view: TextView,
+    /// The same widget as `read_view`, for the code-panel overlay.
+    read_ov: ReadView,
+    look: Cell<CodeLook>,
     stack: Stack,
     path_label: Label,
     mode_label: Label,
@@ -78,7 +83,8 @@ impl Pane {
 
         let read_buf = gtk4::TextBuffer::new(None);
         render::install_tags(&read_buf, &Theme::dark());
-        let read_view = TextView::with_buffer(&read_buf);
+        let read_ov = ReadView::new(&read_buf);
+        let read_view: TextView = read_ov.clone().upcast();
         read_view.set_editable(false);
         read_view.set_cursor_visible(false);
         read_view.set_wrap_mode(WrapMode::WordChar);
@@ -123,7 +129,7 @@ impl Pane {
 
         let (watch_tx, watch_rx) = async_channel::unbounded::<()>();
         let pane = Rc::new(Pane {
-            root, doc: RefCell::new(Document::empty()), buffer, edit_view, read_view, stack,
+            root, doc: RefCell::new(Document::empty()), buffer, edit_view, read_view, read_ov, look: Cell::new(CodeLook::default()), stack,
             path_label, mode_label, pos_label, read_stale: Cell::new(true),
             rendered: RefCell::new(Rendered::default()), on_link: RefCell::new(None), on_path: RefCell::new(None),
             msg_label, reload_bar, missing: Cell::new(false), msg_gen: Rc::new(Cell::new(0)),
@@ -229,10 +235,23 @@ impl Pane {
         self.read_view.add_controller(motion);
     }
 
-    /// Apply colours: read-view tags in place (no re-render needed) and the editor scheme.
-    pub fn apply_theme(&self, th: &Theme) {
+    /// Apply colours (read-view tags in place, editor scheme) and the code-panel look.
+    /// `cfg` is the effective config (zoom included). Colours need no re-render; a new
+    /// character width or line-number setting does, because panel margins are pixels.
+    pub fn apply_look(&self, th: &Theme, cfg: &Config) {
         render::install_tags(&self.read_view.buffer(), th);
         set_scheme(&self.buffer, th);
+        self.read_ov.set_style(cfg.code_line_numbers, &th.quote, &th.marker, &th.block_background);
+        let desc = gtk4::pango::FontDescription::from_string(&format!("{}, monospace {}", cfg.font_family, cfg.font_size));
+        let metrics = self.read_view.pango_context().metrics(Some(&desc), None);
+        let cw = (metrics.approximate_digit_width() as f64 / gtk4::pango::SCALE as f64).round().max(1.0) as i32;
+        let look = CodeLook { cw, numbers: cfg.code_line_numbers };
+        if self.look.replace(look) != look {
+            self.read_stale.set(true);
+            if self.mode() == Mode::Read {
+                self.render_if_stale();
+            }
+        }
     }
 
     /// Computed text colour of the read view (what the CSS currently gives it).
@@ -441,20 +460,26 @@ impl Pane {
         self.scroll_to_source_line(line);
     }
 
+    /// Rebuild the read buffer if the source or the code look changed since the last render.
+    fn render_if_stale(&self) {
+        if self.read_stale.replace(false) {
+            let text = self.buffer.text(&self.buffer.start_iter(), &self.buffer.end_iter(), false);
+            let base: Option<PathBuf> = self.doc.borrow().path.as_ref().and_then(|p| p.parent().map(|d| d.to_path_buf()));
+            let rb = self.read_view.buffer();
+            let t = std::time::Instant::now();
+            *self.rendered.borrow_mut() = render::render(&rb, &self.read_view, &text, base.as_deref(), self.look.get());
+            self.read_ov.set_panels(self.rendered.borrow().panels.clone());
+            if std::env::var_os("GHOSTMD_TIMING").is_some() {
+                eprintln!("render_ms={:.1} lines={} hl_ms={}", t.elapsed().as_secs_f64() * 1000.0, rb.line_count(), crate::highlight::take_spent_ms());
+            }
+        }
+    }
+
     fn set_mode(&self, mode: Mode) {
         self.doc.borrow_mut().mode = mode;
         match mode {
             Mode::Read => {
-                if self.read_stale.replace(false) {
-                    let text = self.buffer.text(&self.buffer.start_iter(), &self.buffer.end_iter(), false);
-                    let base: Option<PathBuf> = self.doc.borrow().path.as_ref().and_then(|p| p.parent().map(|d| d.to_path_buf()));
-                    let rb = self.read_view.buffer();
-                    let t = std::time::Instant::now();
-                    *self.rendered.borrow_mut() = render::render(&rb, &self.read_view, &text, base.as_deref());
-                    if std::env::var_os("GHOSTMD_TIMING").is_some() {
-                        eprintln!("render_ms={:.1} lines={}", t.elapsed().as_secs_f64() * 1000.0, rb.line_count());
-                    }
-                }
+                self.render_if_stale();
                 self.stack.set_visible_child_name("read");
                 self.read_view.grab_focus();
             }
