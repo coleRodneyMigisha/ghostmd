@@ -90,6 +90,98 @@ impl Class {
     }
 }
 
+/// Fence words that name a GtkSourceView language under another id.
+const ALIASES: &[(&str, &str)] = &[
+    ("bash", "sh"), ("shell", "sh"), ("zsh", "sh"), ("console", "sh"), ("shellsession", "sh"),
+    ("py", "python3"), ("python", "python3"), ("rs", "rust"),
+    ("javascript", "js"), ("jsx", "js"), ("node", "js"), ("mjs", "js"), ("ts", "typescript"), ("tsx", "typescript"),
+    ("yml", "yaml"), ("c++", "cpp"), ("cxx", "cpp"), ("hpp", "cpp"), ("cc", "cpp"), ("golang", "go"), ("md", "markdown"),
+    ("cs", "c-sharp"), ("csharp", "c-sharp"), ("c#", "c-sharp"), ("htm", "html"), ("rb", "ruby"), ("kt", "kotlin"),
+    ("make", "makefile"), ("patch", "diff"), ("jsonc", "json"), ("json5", "json"), ("tex", "latex"), ("hs", "haskell"),
+    ("pl", "perl"), ("docker", "dockerfile"),
+];
+
+/// Languages the editor highlights inside fences (D-033). Markdown itself is left out
+/// (a fence of Markdown stays a plain fence).
+pub const EDITOR_LANGS: &[&str] = &[
+    "sh", "python3", "rust", "js", "typescript", "json", "toml", "yaml", "c", "cpp", "go", "java", "kotlin",
+    "c-sharp", "html", "css", "xml", "sql", "ruby", "php", "lua", "perl", "swift", "diff", "makefile",
+    "dockerfile", "ini", "latex", "haskell", "zig", "scala", "dart", "elixir", "nix",
+];
+
+/// Fence words for a language id: the id and every alias of it.
+pub fn words_for(id: &str) -> Vec<String> {
+    std::iter::once(id).chain(ALIASES.iter().filter(|(_, t)| *t == id).map(|(a, _)| *a)).map(str::to_string).collect()
+}
+
+fn regex_escape(w: &str) -> String {
+    w.chars().flat_map(|c| if "\\.^$|?*+()[]{}#-".contains(c) { vec!['\\', c] } else { vec![c] }).collect()
+}
+
+pub const EDITOR_LANG_ID: &str = "ghostmd-markdown";
+
+/// A language that is Markdown plus one fence context per language: the code between
+/// ```` ```rust ```` and the closing fence is highlighted by the Rust definition, the
+/// fence lines and the background keep the code-block style. Everything else falls
+/// through to the built-in `markdown:markdown`.
+pub fn editor_lang_xml(ids: &[&str]) -> String {
+    let xml = |s: &str| s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
+    let mut s = format!(concat!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n",
+        "<language id=\"{id}\" name=\"Markdown (ghostmd)\" version=\"2.0\" hidden=\"true\">\n",
+        "  <styles><style id=\"fence\" name=\"Fence\" map-to=\"markdown:code-block\"/></styles>\n",
+        "  <definitions>\n"), id = EDITOR_LANG_ID);
+    for id in ids {
+        let words: Vec<String> = words_for(id).iter().map(|w| regex_escape(w)).collect();
+        let start = xml(&format!("^[ \\t]*(`{{3,}}|~{{3,}})[ \\t]*(?i:{})(?=[ \\t,{{]|$).*$", words.join("|")));
+        s.push_str(&format!(concat!(
+            "    <context id=\"fence-{id}\" class=\"no-spell-check\" style-ref=\"fence\">\n",
+            "      <start>{start}</start>\n",
+            "      <end>^[ \\t]*\\%{{1@start}}[ \\t]*$</end>\n",
+            "      <include><context ref=\"{id}:{id}\"/></include>\n",
+            "    </context>\n"), id = id, start = start));
+    }
+    s.push_str(&format!("    <context id=\"{EDITOR_LANG_ID}\">\n      <include>\n"));
+    for id in ids {
+        s.push_str(&format!("        <context ref=\"fence-{id}\"/>\n"));
+    }
+    s.push_str("        <context ref=\"markdown:markdown\"/>\n      </include>\n    </context>\n  </definitions>\n</language>\n");
+    s
+}
+
+thread_local! {
+    /// The private manager must outlive its languages, so it is kept with them.
+    static EDITOR_LANG: std::cell::RefCell<Option<Option<(sourceview5::LanguageManager, sourceview5::Language)>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// The editor's language: `ghostmd-markdown`, written under the cache dir and loaded
+/// through a private language manager (the default one cannot take a new search path
+/// once it has loaded). None if it cannot be written or loaded; the caller then uses
+/// plain `markdown`.
+pub fn editor_language() -> Option<sourceview5::Language> {
+    EDITOR_LANG.with(|l| {
+        l.borrow_mut().get_or_insert_with(|| {
+            let known = sourceview5::LanguageManager::default();
+            let ids: Vec<&str> = EDITOR_LANGS.iter().copied().filter(|id| known.language(id).is_some()).collect();
+            let dir = crate::scheme::cache_dir()?.join("language-specs");
+            std::fs::create_dir_all(&dir).ok()?;
+            let file = dir.join(format!("{EDITOR_LANG_ID}.lang"));
+            let text = editor_lang_xml(&ids);
+            if std::fs::read_to_string(&file).ok().as_deref() != Some(text.as_str()) {
+                let tmp = dir.join(format!("{EDITOR_LANG_ID}.lang.tmp"));
+                std::fs::write(&tmp, &text).ok()?;
+                std::fs::rename(&tmp, &file).ok()?;
+            }
+            let lm = sourceview5::LanguageManager::new();
+            let mut path: Vec<String> = lm.search_path().iter().map(|p| p.to_string()).collect();
+            path.push(dir.to_str()?.to_string());
+            lm.set_search_path(&path.iter().map(String::as_str).collect::<Vec<_>>());
+            let lang = lm.language(EDITOR_LANG_ID)?;
+            Some((lm, lang))
+        }).as_ref().map(|(_, l)| l.clone())
+    })
+}
+
 /// The GtkSourceView language id for a fence's info string, before any lookup:
 /// first word, lower case, common aliases resolved.
 pub fn language_id(info: &str) -> Option<String> {
@@ -97,28 +189,7 @@ pub fn language_id(info: &str) -> Option<String> {
     if word.is_empty() {
         return None;
     }
-    let id = match word.as_str() {
-        "bash" | "shell" | "zsh" | "console" | "shellsession" | "sh" => "sh",
-        "py" | "python" => "python3",
-        "rs" => "rust",
-        "js" | "javascript" | "jsx" | "node" | "mjs" => "js",
-        "ts" | "tsx" => "typescript",
-        "yml" => "yaml",
-        "c++" | "cxx" | "hpp" | "cc" => "cpp",
-        "golang" => "go",
-        "md" => "markdown",
-        "cs" | "csharp" | "c#" => "c-sharp",
-        "htm" => "html",
-        "rb" => "ruby",
-        "kt" => "kotlin",
-        "make" => "makefile",
-        "patch" => "diff",
-        "jsonc" | "json5" => "json",
-        "tex" => "latex",
-        "hs" => "haskell",
-        "pl" => "perl",
-        other => other,
-    };
+    let id = ALIASES.iter().find(|(a, _)| *a == word).map_or(word.as_str(), |(_, id)| id);
     Some(id.to_string())
 }
 
@@ -222,6 +293,19 @@ pub(crate) mod tests {
         assert_eq!(Class::from_probe(&gtk4::gdk::RGBA::parse("#ffffff").unwrap()), None);
     }
 
+    #[test]
+    fn editor_language_xml() {
+        let x = editor_lang_xml(&["rust", "cpp"]);
+        assert!(x.contains(r#"<context id="fence-rust""#) && x.contains(r#"<context ref="rust:rust"/>"#));
+        assert!(x.contains("(?i:rust|rs)"), "{x}");
+        assert!(x.contains(r"c\+\+"), "c++ is escaped: {x}");
+        assert!(x.contains(r#"<context ref="markdown:markdown"/>"#));
+        // Fences come before the Markdown fallback, so they win.
+        assert!(x.find(r#"ref="fence-rust""#).unwrap() < x.find(r#"ref="markdown:markdown""#).unwrap());
+        assert_eq!(words_for("sh")[0], "sh");
+        assert!(words_for("sh").contains(&"bash".to_string()));
+    }
+
     /// GTK part, run from `gtk_suite`: real languages give the expected classes.
     pub(crate) fn highlight_flow() {
         for info in ["rust", "python", "sh", "json", "toml", "js", "yaml"] {
@@ -240,5 +324,31 @@ pub(crate) mod tests {
         assert!(text_of(Class::Number).iter().any(|t| t == "42"), "{sp:?}");
         let toml = spans(&language("toml").unwrap(), "[a]\nx = \"y\"\n");
         assert!(!toml.is_empty());
+        editor_flow();
+    }
+
+    /// The editor language loads with every fence language in it and colours the code
+    /// inside a fence like the read view does; text outside fences is still Markdown.
+    fn editor_flow() {
+        let lang = editor_language().expect("ghostmd-markdown loads");
+        assert_eq!(lang.id(), EDITOR_LANG_ID);
+        let th = Theme::dark();
+        let scheme = crate::scheme::install(&th).unwrap();
+        let mut doc = String::from("# Head\n\n```rust\nfn main() {}\n```\n\nfn outside\n");
+        for id in EDITOR_LANGS {
+            doc.push_str(&format!("\n```{id}\nx\n```\n"));
+        }
+        let buf = sourceview5::Buffer::with_language(&lang);
+        buf.set_style_scheme(Some(&scheme));
+        buf.set_text(&doc);
+        buf.ensure_highlight(&buf.start_iter(), &buf.end_iter());
+        let fg_at = |line: i32, col: i32| -> Option<String> {
+            let it = buf.iter_at_line_offset(line, col)?;
+            it.tags().iter().rev().filter(|t| t.is_foreground_set()).find_map(|t| t.foreground_rgba())
+                .map(|c| format!("#{:02x}{:02x}{:02x}", (c.red() * 255.0).round() as u8, (c.green() * 255.0).round() as u8, (c.blue() * 255.0).round() as u8))
+        };
+        assert_eq!(fg_at(0, 2).as_deref(), Some(th.heading.as_str()), "markdown header");
+        assert_eq!(fg_at(3, 0), Some(Class::Keyword.color(&th)), "fn inside the rust fence");
+        assert_ne!(fg_at(6, 0), Some(Class::Keyword.color(&th)), "fn outside a fence is prose");
     }
 }

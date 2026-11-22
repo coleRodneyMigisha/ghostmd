@@ -140,6 +140,11 @@ pub(crate) fn theme_snapshots() {
     fs::write(&cfg_path, "theme = \"light\"\n").unwrap();
     e.wait_theme(&light);
     let took = t.elapsed();
+    {
+        use sourceview5::prelude::*;
+        let id = e.pane.buffer.style_scheme().map(|s| s.id().to_string());
+        assert_eq!(id.as_deref(), Some("ghostmd-light"), "editor uses the generated light scheme");
+    }
     eprintln!("snapshot: config change applied after {took:?}");
     assert!(took < Duration::from_secs(1), "took {took:?}");
     assert_eq!(e.pane.msg_label.text(), "config reloaded");

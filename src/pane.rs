@@ -47,7 +47,7 @@ pub struct Pane {
 
 fn set_scheme(buffer: &sourceview5::Buffer, th: &Theme) {
     let schemes = sourceview5::StyleSchemeManager::default();
-    let found = if th.dark { crate::scheme::install(th) } else { None };
+    let found = crate::scheme::install(th);
     let ids: [&str; 2] = if th.dark { ["Adwaita-dark", "classic-dark"] } else { ["Adwaita", "classic"] };
     if let Some(s) = found.or_else(|| ids.iter().find_map(|id| schemes.scheme(id))) {
         buffer.set_style_scheme(Some(&s));
@@ -68,7 +68,8 @@ pub enum SaveOutcome {
 impl Pane {
     pub fn new() -> Rc<Pane> {
         let buffer = sourceview5::Buffer::new(None);
-        if let Some(lang) = sourceview5::LanguageManager::default().language("markdown") {
+        // Markdown with highlighted fences (D-033); plain Markdown if that cannot load.
+        if let Some(lang) = crate::highlight::editor_language().or_else(|| sourceview5::LanguageManager::default().language("markdown")) {
             buffer.set_language(Some(&lang));
         }
         set_scheme(&buffer, &Theme::dark());

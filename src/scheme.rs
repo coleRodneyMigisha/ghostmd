@@ -1,5 +1,6 @@
-//! The GtkSourceView colour scheme for the dark theme, generated from the theme's
-//! colours so Ghostty-derived and overridden colours reach the editor too (D-028).
+//! The GtkSourceView colour schemes, generated from the theme's colours so
+//! Ghostty-derived and overridden colours reach the editor too (D-028), with the
+//! same syntax colours as code blocks in the read view (D-033).
 //! The XML builder is pure; `install` writes it under the cache dir and registers it.
 
 use crate::theme::Theme;
@@ -8,6 +9,11 @@ use std::fs;
 use std::path::PathBuf;
 
 pub const ID: &str = "ghostmd-dark";
+pub const LIGHT_ID: &str = "ghostmd-light";
+
+pub fn id(t: &Theme) -> &'static str {
+    if t.dark { ID } else { LIGHT_ID }
+}
 
 pub fn xml(t: &Theme) -> String {
     // Style ids of GtkSourceView 5's markdown.lang, plus the defaults the view draws itself.
@@ -23,7 +29,7 @@ pub fn xml(t: &Theme) -> String {
         ("markdown:emphasis", r#"italic="true""#.to_string()),
         ("markdown:strong-emphasis", r#"bold="true""#.to_string()),
         ("markdown:code-span", format!(r#"foreground="{}" background="{}""#, t.code, t.code_background)),
-        ("markdown:code-block", format!(r#"foreground="{}" background="{}""#, t.block, t.block_background)),
+        ("markdown:code-block", format!(r#"foreground="{}" line-background="{}""#, t.block, t.block_background)),
         ("markdown:list-marker", format!(r#"foreground="{}" bold="true""#, t.marker)),
         ("markdown:blockquote-marker", format!(r#"foreground="{}""#, t.quote)),
         ("markdown:horizontal-rule", format!(r#"foreground="{}""#, t.rule)),
@@ -35,7 +41,15 @@ pub fn xml(t: &Theme) -> String {
         ("markdown:line-break", format!(r#"foreground="{}""#, t.rule)),
         ("markdown:backslash-escape", format!(r#"foreground="{}""#, t.quote)),
     ];
-    let mut s = format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<style-scheme id=\"{ID}\" _name=\"ghostmd dark\" version=\"1.0\">\n");
+    // Code inside fences: the read view's classes and colours.
+    let mut rows = rows.to_vec();
+    for c in crate::highlight::CLASSES {
+        let italic = if c == crate::highlight::Class::Comment { r#" italic="true""# } else { "" };
+        for sid in c.style_ids() {
+            rows.push((sid, format!(r#"foreground="{}"{italic}"#, c.color(t))));
+        }
+    }
+    let mut s = format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<style-scheme id=\"{}\" _name=\"{}\" version=\"1.0\">\n", id(t), id(t).replace('-', " "));
     for (name, attrs) in rows {
         s.push_str(&format!("  <style name=\"{name}\" {attrs}/>\n"));
     }
@@ -43,10 +57,15 @@ pub fn xml(t: &Theme) -> String {
     s
 }
 
-fn dir() -> Option<PathBuf> {
+/// `$XDG_CACHE_HOME/ghostmd` (default `~/.cache/ghostmd`).
+pub fn cache_dir() -> Option<PathBuf> {
     let var = |k| std::env::var(k).ok().filter(|v| !v.is_empty());
     let base = var("XDG_CACHE_HOME").map(PathBuf::from).or_else(|| var("HOME").map(|h| PathBuf::from(h).join(".cache")))?;
-    Some(base.join("ghostmd/styles"))
+    Some(base.join("ghostmd"))
+}
+
+fn dir() -> Option<PathBuf> {
+    Some(cache_dir()?.join("styles"))
 }
 
 thread_local! {
@@ -55,7 +74,7 @@ thread_local! {
 
 /// Write the scheme (only if its text changed) and return the scheme to use.
 pub fn install(t: &Theme) -> Option<sourceview5::StyleScheme> {
-    put(ID, &xml(t))
+    put(id(t), &xml(t))
 }
 
 pub const PROBE_ID: &str = "ghostmd-probe";
@@ -126,5 +145,10 @@ mod tests {
         sorted.dedup();
         assert_eq!(names.len(), sorted.len(), "duplicate style names");
         assert!(names.contains(&"markdown:list-marker") && names.contains(&"selection"));
+        let kw = crate::highlight::Class::Keyword.color(&t);
+        assert!(x.contains(&format!(r#"name="def:keyword" foreground="{kw}""#)), "{x}");
+        assert!(x.contains(r#"id="ghostmd-dark""#));
+        let l = xml(&Theme::light());
+        assert!(l.contains(r#"id="ghostmd-light""#) && l.contains(&Theme::light().block_background));
     }
 }
