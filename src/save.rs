@@ -1,5 +1,5 @@
 //! Safe save: temp file in the same directory, fsync, rename, plus an
-//! external-change check against the stamp taken at load time (D-012).
+//! external-change check against the stamp taken at load time.
 
 use crate::document::FileStamp;
 use std::fs::{self, File, OpenOptions};

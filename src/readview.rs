@@ -1,8 +1,8 @@
 //! The read view: a GtkTextView that also draws what belongs to the layout, not the
-//! text, of code panels (D-031): line numbers, the `↪` sign on wrapped rows and the
+//! text, of code panels: line numbers, the `↪` sign on wrapped rows and the
 //! language label. They are painted above the text, never inserted into the buffer,
 //! so selecting and copying give back the code exactly as written.
-//! It also holds the tables (D-032): each is its own sideways scroller, sized to the
+//! It also holds the tables: each is its own sideways scroller, sized to the
 //! width of the text area, so a wide table scrolls by itself instead of the page.
 
 use crate::render::Panel;

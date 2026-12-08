@@ -1,6 +1,6 @@
 //! The GtkSourceView colour schemes, generated from the theme's colours so
-//! Ghostty-derived and overridden colours reach the editor too (D-028), with the
-//! same syntax colours as code blocks in the read view (D-033).
+//! Ghostty-derived and overridden colours reach the editor too, with the
+//! same syntax colours as code blocks in the read view.
 //! The XML builder is pure; `install` writes it under the cache dir and registers it.
 
 use crate::theme::Theme;

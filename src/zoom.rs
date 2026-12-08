@@ -1,4 +1,4 @@
-//! Font zoom as a whole-point offset from the configured size (D-029). Pure.
+//! Font zoom as a whole-point offset from the configured size. Pure.
 
 pub const MIN: f64 = 6.0;
 pub const MAX: f64 = 48.0;

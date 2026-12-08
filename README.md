@@ -2,7 +2,7 @@
 
 A lightweight, keyboard-first Markdown workspace for Linux (Ubuntu first).
 
-**Status: daily-usable viewer/editor with split panes.** The library index and the navigator are left out for now. Licence: MIT. See `BUILD_PLAN.md`.
+A viewer and editor with split panes and a folder side panel. Licence: MIT.
 
 ## Install (no sudo)
 
@@ -50,7 +50,7 @@ Only one ghostmd runs. Opening a file while it is running (double-click in the f
 
 Reading mode renders headings, emphasis, inline code, code blocks, nested lists, task lists, block quotes, tables (as aligned box-drawn text) and local images. A table wider than the window scrolls sideways on its own (Shift+wheel or a sideways swipe; a thin scrollbar shows on hover) while the page around it stays put; its text can be selected and copied, but a selection cannot run from the surrounding text into a table.
 
-Code blocks look like an editor pane: a full-width panel, syntax highlighting by the fence's language (GtkSourceView's language definitions; `sh`, `bash`, `py`, `rs`, `js`, `ts`, `yml` and other common aliases work), and the language name as a small label in the top-right corner. A block with no language, or one GtkSourceView does not know, is plain text in the same panel; ghostmd never guesses from the content. Long lines wrap: the wrapped part starts under the line's own indentation and a `↪` in the gutter marks it. The label, the `↪` and the optional line numbers (`code_line_numbers = true`) are drawn, not part of the text, so copying a line gives back the single line as written. Code colours come from the theme: keywords use `heading`, strings `code`, comments `quote` (italic), types `link`, functions `accent`, numbers and constants `marker`, built-ins `rule`, escapes `warning`. Each is raised to 4.5:1 contrast on `block_background` if needed. In edit mode the code inside a fence is highlighted the same way (for about 30 common languages and their aliases), each fence sits on a full-width band of `block_background`, and the rest stays Markdown highlighting; the light theme now uses a generated editor scheme too, so both modes share one set of colours. Clicking a link opens it: relative `.md` links open in ghostmd, anything else (web, mail, other files) in the default application. A Markdown file named in the text, in inline code or in a table (`BUILD_PLAN.md`, `docs/notes.md`) is underlined and opens the same way, but only if that file exists next to the document (or at the path given); names of files that do not exist stay plain text. Links inside tables are clickable too.
+Code blocks look like an editor pane: a full-width panel, syntax highlighting by the fence's language (GtkSourceView's language definitions; `sh`, `bash`, `py`, `rs`, `js`, `ts`, `yml` and other common aliases work), and the language name as a small label in the top-right corner. A block with no language, or one GtkSourceView does not know, is plain text in the same panel; ghostmd never guesses from the content. Long lines wrap: the wrapped part starts under the line's own indentation and a `↪` in the gutter marks it. The label, the `↪` and the optional line numbers (`code_line_numbers = true`) are drawn, not part of the text, so copying a line gives back the single line as written. Code colours come from the theme: keywords use `heading`, strings `code`, comments `quote` (italic), types `link`, functions `accent`, numbers and constants `marker`, built-ins `rule`, escapes `warning`. Each is raised to 4.5:1 contrast on `block_background` if needed. In edit mode the code inside a fence is highlighted the same way (for about 30 common languages and their aliases), each fence sits on a full-width band of `block_background`, and the rest stays Markdown highlighting; the light theme now uses a generated editor scheme too, so both modes share one set of colours. Clicking a link opens it: relative `.md` links open in ghostmd, anything else (web, mail, other files) in the default application. A Markdown file named in the text, in inline code or in a table (`README.md`, `docs/notes.md`) is underlined and opens the same way, but only if that file exists next to the document (or at the path given); names of files that do not exist stay plain text. Links inside tables are clickable too.
 
 ## Split panes
 
@@ -78,7 +78,7 @@ Ctrl+B toggles a side panel on the left; it is also shown when ghostmd starts wi
 | `/` or Ctrl+P | filter box: type to narrow the list, Enter opens the first match, Down goes to the list, Esc clears it |
 | Esc | back to the document |
 
-The open file is shown in bold with a bar at its left when it is in the listed folder. The list is read on a worker thread and refreshed (debounced) when files are added, removed or renamed in the folder. The panel's visibility, width and last folder are kept in the state file (see Zoom), not in `config.toml`. This is a list you move through, one folder at a time, not an expandable tree (D-030).
+The open file is shown in bold with a bar at its left when it is in the listed folder. The list is read on a worker thread and refreshed (debounced) when files are added, removed or renamed in the folder. The panel's visibility, width and last folder are kept in the state file (see Zoom), not in `config.toml`. This is a list you move through, one folder at a time, not an expandable tree.
 
 ## Zoom
 
@@ -114,39 +114,8 @@ At start (and on each config reload) ghostmd reads `~/.config/ghostty/config.gho
 
 `cargo test` runs the unit tests, the GTK tests (they need a display; they skip without one) and the install tests (temporary prefix, temporary config home). Debug aids: `ghostmd --measure file.md` prints start-up timings and quits; `GHOSTMD_SHOT=out.png` with `--measure` saves a PNG of the window; `GHOSTMD_TIMING=1` prints the reading-mode render time; `GHOSTMD_CONFIG=path` uses another config file.
 
-## Idea
-
-Working with Markdown files across a computer should feel immediate, organised and quiet.
-
-- JetBrains-terminal clarity: strong hierarchy, readable output, restrained colour, useful context (paths, state).
-- Ghostty simplicity: minimal chrome, keyboard first, split panes, fast.
-- A local library: pick directories, find files by name or content, open them in panes.
-
-Design references only; nothing is copied from either application.
-
-## Four parts
-
-1. **Markdown workspace** — reading and editing modes, multiple documents, path and unsaved indicators.
-2. **Split panes** — vertical/horizontal splits, independent scroll and documents per pane.
-3. **Discovery and index** — user-chosen directories only, background and incremental, filename and content search.
-4. **Terminal-style navigator** — a small built-in command interpreter (`pwd ls cd scan find grep open clear`), not a shell.
-
 ## Principles
 
-- Respect files: atomic saves, never overwrite silently, never modify indexed files.
-- Spend CPU and RAM carefully. No GPU required; targets are goals to measure, not claims.
-- You choose what is indexed. No whole-disk scans, no mounts, no symlink escapes.
+- Respect files: atomic saves, never overwrite silently.
+- Spend CPU and RAM carefully. No GPU required.
 - Small scope. Not a note platform, graph, sync, plugin system, AI tool or terminal emulator.
-
-## Recommended stack (provisional)
-
-Rust, GTK4, GtkSourceView 5, pulldown-cmark; SQLite only if measurement justifies it. Details and alternatives: `DECISIONS.md`, `RESEARCH.md`.
-
-## Documents
-
-| File | Purpose |
-|---|---|
-| `BUILD_PLAN.md` | Plan, tasks, risks, open decisions |
-| `DECISIONS.md` | Architectural decisions and reasons |
-| `RESEARCH.md` | Findings, comparisons, measurement method |
-| `SATURDAY_CHECKLIST.md` | Step-by-step list for the session |

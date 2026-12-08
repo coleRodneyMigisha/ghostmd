@@ -43,7 +43,7 @@ pub fn is_hex_color(s: &str) -> bool {
 }
 
 impl Theme {
-    /// The built-in dark theme: the owner's Ghostty theme "Synthwave" (D-028).
+    /// The built-in dark theme: the owner's Ghostty theme "Synthwave".
     pub fn dark() -> Theme {
         match crate::ghostty::GhosttyTheme::synthwave().to_theme() {
             Ok((t, _)) => t,

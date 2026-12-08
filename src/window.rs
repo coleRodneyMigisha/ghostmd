@@ -1,6 +1,6 @@
 //! Windows: a side panel and a tree of split panes (M4), app actions, key bindings,
 //! dialogs. `App` is the one running ghostmd: files opened from the desktop, or by a
-//! second `ghostmd file.md`, arrive here and open as splits (D-036).
+//! second `ghostmd file.md`, arrive here and open as splits.
 
 use crate::browse;
 use crate::document::normal_path;
@@ -148,7 +148,7 @@ impl Win {
                 let (Some(w), Some(a)) = (wk.upgrade(), a.upgrade()) else { return };
                 if !win.is_active() { return; }
                 *a.last.borrow_mut() = Rc::downgrade(&w);
-                // Re-check the files when the window regains focus (D-012), once per document.
+                // Re-check the files when the window regains focus, once per document.
                 let mut seen: Vec<Rc<crate::pane::Shared>> = Vec::new();
                 for p in w.panes() {
                     let sh = p.sh();
@@ -412,7 +412,7 @@ impl Win {
             let w2 = w.clone();
             guard_unsaved(&w.win, &p.clone(), move || { open_path(&w2.win, &p, &prev); w2.update_title(); });
         }));
-        // Splits (Ghostty's keys, D-035).
+        // Splits (Ghostty's keys).
         action(win, &app, "split-right", "<Control><Shift>o", on(|w| { w.split(Orientation::Horizontal); }));
         action(win, &app, "split-down", "<Control><Shift>e", on(|w| { w.split(Orientation::Vertical); }));
         action(win, &app, "close-pane", "<Control><Shift>w", on(|w| w.close_pane(&w.current())));
@@ -423,7 +423,7 @@ impl Win {
         action(win, &app, "focus-right", "<Control><Alt>Right", on(|w| w.focus_dir(Dir::Right)));
         action(win, &app, "focus-up", "<Control><Alt>Up", on(|w| w.focus_dir(Dir::Up)));
         action(win, &app, "focus-down", "<Control><Alt>Down", on(|w| w.focus_dir(Dir::Down)));
-        // Zoom (D-029). Several accelerators each: the shifted and unshifted keys differ by layout.
+        // Zoom. Several accelerators each: the shifted and unshifted keys differ by layout.
         action_keys(win, &app, "zoom-in", &["<Control>plus", "<Control>equal", "<Control><Shift>equal", "<Control>KP_Add"], on(|w| w.live.zoom_step(1)));
         action_keys(win, &app, "zoom-out", &["<Control>minus", "<Control>KP_Subtract", "<Control>underscore"], on(|w| w.live.zoom_step(-1)));
         action_keys(win, &app, "zoom-reset", &["<Control>0", "<Control>KP_0"], on(|w| w.live.zoom_reset()));

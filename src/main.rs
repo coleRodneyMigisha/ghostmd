@@ -35,7 +35,7 @@ use std::time::Instant;
 
 fn main() -> glib::ExitCode {
     let t0 = Instant::now();
-    // D-004: software renderer by default (measured: far lower RSS and idle CPU
+    // Software renderer by default (measured: far lower RSS and idle CPU
     // than ngl on this machine). An explicit GSK_RENDERER still wins.
     if std::env::var_os("GSK_RENDERER").is_none() {
         // SAFETY: single-threaded at this point, before GTK starts.
@@ -50,7 +50,7 @@ fn main() -> glib::ExitCode {
         print!("{}", cli::HELP);
         return glib::ExitCode::SUCCESS;
     }
-    // One running ghostmd (D-036): a second launch sends its command line to the first
+    // One running ghostmd: a second launch sends its command line to the first
     // and exits. --measure and --new-window always run on their own.
     let separate = cli.measure || cli.new_window;
     let mut flags = gio::ApplicationFlags::HANDLES_COMMAND_LINE;

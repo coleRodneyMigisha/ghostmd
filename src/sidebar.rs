@@ -1,5 +1,5 @@
 //! The side panel: a path bar (Up, Home, Open folder) over a list of the current
-//! folder's sub-folders and Markdown files (D-030). Listing runs on a worker thread
+//! folder's sub-folders and Markdown files. Listing runs on a worker thread
 //! and the folder is watched with `notify`; nothing here blocks the main loop.
 
 use crate::browse::{self, Entry, Listing};

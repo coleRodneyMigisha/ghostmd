@@ -188,7 +188,7 @@ pub struct Loaded {
     pub note: Option<String>,
 }
 
-/// Fill in what comes from Ghostty (D-028): the dark colours, and the font size
+/// Fill in what comes from Ghostty: the dark colours, and the font size
 /// when the file does not set one.
 fn with_ghostty(mut config: Config, src: &ghostty::Source) -> (Config, Option<String>) {
     let r = ghostty::resolve(src, config.ghostty_theme.as_deref());

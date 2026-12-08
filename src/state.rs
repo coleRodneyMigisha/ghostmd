@@ -1,4 +1,4 @@
-//! Small persistent state, kept out of the owner's config file (D-029):
+//! Small persistent state, kept out of the owner's config file:
 //! `$GHOSTMD_STATE`, else `$XDG_STATE_HOME/ghostmd/state.toml`, else
 //! `~/.local/state/ghostmd/state.toml`. Saves run on a worker thread.
 

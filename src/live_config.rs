@@ -1,6 +1,6 @@
 //! Loads the config at start-up and re-applies it whenever the file is saved.
 //! A bad config shows a status message and uses the defaults; it never crashes.
-//! Also owns the zoom and the persistent state (D-029), because both feed the same
+//! Also owns the zoom and the persistent state, because both feed the same
 //! style sheet: effective font size = configured size plus the zoom offset.
 
 use crate::config::{self, Config};

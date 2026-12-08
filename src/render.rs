@@ -1,6 +1,6 @@
 //! Reading mode v0: pulldown-cmark events -> tagged GtkTextBuffer.
 //! Tables are monospace-aligned text (the whole UI is monospace); local images
-//! are anchored `Picture` widgets (Spike B, D-009).
+//! are anchored `Picture` widgets (Spike B).
 
 use gtk4::prelude::*;
 use gtk4::{gdk, pango, TextBuffer, TextTag, TextView};

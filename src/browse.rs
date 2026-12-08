@@ -1,4 +1,4 @@
-//! Directory listing for the side panel (D-030). Pure file-system logic, no GTK, so
+//! Directory listing for the side panel. Pure file-system logic, no GTK, so
 //! it runs on a worker thread and is easy to test.
 
 use std::fs;

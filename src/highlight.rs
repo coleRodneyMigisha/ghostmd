@@ -1,4 +1,4 @@
-//! Syntax highlighting for code blocks in the read view (D-031).
+//! Syntax highlighting for code blocks in the read view.
 //! GtkSourceView does the parsing: the code goes into a throwaway source buffer
 //! whose "probe" scheme gives every highlight class its own sentinel colour, so
 //! each highlighted run can be read back as a `Class`. The read view then colours
@@ -101,7 +101,7 @@ const ALIASES: &[(&str, &str)] = &[
     ("pl", "perl"), ("docker", "dockerfile"),
 ];
 
-/// Languages the editor highlights inside fences (D-033). Markdown itself is left out
+/// Languages the editor highlights inside fences. Markdown itself is left out
 /// (a fence of Markdown stays a plain fence).
 pub const EDITOR_LANGS: &[&str] = &[
     "sh", "python3", "rust", "js", "typescript", "json", "toml", "yaml", "c", "cpp", "go", "java", "kotlin",

@@ -2,7 +2,7 @@
 //! (tagged GtkTextView) in a stack, plus a status line. The document itself (buffer,
 //! path, disk stamp, watcher) is a `Shared`: panes showing the same file share one, so
 //! an edit in one split appears in the other at once and saving cannot conflict
-//! (D-007, D-035). Each pane keeps its own mode and scroll position.
+//!. Each pane keeps its own mode and scroll position.
 
 use crate::document::{Document, FileStamp, Mode};
 use crate::links::{self, Link};
@@ -45,7 +45,7 @@ thread_local! {
 impl Shared {
     fn new() -> Rc<Shared> {
         let buffer = sourceview5::Buffer::new(None);
-        // Markdown with highlighted fences (D-033); plain Markdown if that cannot load.
+        // Markdown with highlighted fences; plain Markdown if that cannot load.
         if let Some(lang) = crate::highlight::editor_language().or_else(|| sourceview5::LanguageManager::default().language("markdown")) {
             buffer.set_language(Some(&lang));
         }

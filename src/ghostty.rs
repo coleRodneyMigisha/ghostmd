@@ -1,4 +1,4 @@
-//! Ghostty colours for the dark theme (D-028). Pure parsing and mapping; the only
+//! Ghostty colours for the dark theme. Pure parsing and mapping; the only
 //! I/O is reading small text files in `resolve`. A missing or odd file is never
 //! an error for the caller: it falls back to the built-in Synthwave values.
 
