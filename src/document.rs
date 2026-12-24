@@ -40,6 +40,14 @@ impl FileStamp {
     }
 }
 
+impl FileStamp {
+    /// The stamp of a file just written with `bytes`; the same as `of` would give.
+    pub fn written(m: &fs::Metadata, bytes: &[u8]) -> io::Result<FileStamp> {
+        let hash = (bytes.len() as u64 <= MAX_DOC).then(|| content_hash(bytes));
+        Ok(FileStamp { mtime: m.modified()?, size: m.len(), ino: m.ino(), hash })
+    }
+}
+
 /// Largest document opened; far beyond what the views can show comfortably.
 pub const MAX_DOC: u64 = 32 << 20;
 

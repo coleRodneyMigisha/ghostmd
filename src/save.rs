@@ -52,25 +52,27 @@ pub fn write_atomic(path: &Path, bytes: &[u8], expected: Option<FileStamp>) -> R
     }
     let tmp = dir.join(format!(".{short}.ghostmd-{}.tmp", std::process::id()));
 
-    let result = (|| -> io::Result<()> {
+    let result = (|| -> io::Result<FileStamp> {
         let mut f: File = OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp)?;
         f.write_all(bytes)?;
         if let Ok(meta) = fs::metadata(&target) {
             let _ = fs::set_permissions(&tmp, meta.permissions());
         }
         f.sync_all()?;
+        // Taken from our own file before it goes into place: looked up afterwards, it
+        // could be that of another program's write, which the next save would then replace.
+        let stamp = FileStamp::written(&f.metadata()?, bytes)?;
         drop(f);
         fs::rename(&tmp, &target)?;
         if let Ok(d) = File::open(dir) {
             let _ = d.sync_all();
         }
-        Ok(())
+        Ok(stamp)
     })();
-    if let Err(e) = result {
+    result.map_err(|e| {
         let _ = fs::remove_file(&tmp);
-        return Err(SaveError::Io(e));
-    }
-    Ok(FileStamp::of(&target)?)
+        SaveError::Io(e)
+    })
 }
 
 #[cfg(test)]
@@ -108,6 +110,17 @@ mod tests {
         write_atomic(&p, b"y", Some(FileStamp::of(&p).unwrap())).unwrap();
         assert_eq!(fs::read(&p).unwrap(), b"y");
         assert_eq!(fs::read_dir(&d).unwrap().count(), 1);
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn the_stamp_of_a_save_is_that_of_the_file() {
+        let d = dir("stamp");
+        for bytes in [b"text".to_vec(), vec![b'x'; (33 << 20) as usize]] {
+            let p = d.join("a.md");
+            let st = write_atomic(&p, &bytes, None).unwrap();
+            assert_eq!(st, FileStamp::of(&p).unwrap());
+        }
         fs::remove_dir_all(&d).unwrap();
     }
 
