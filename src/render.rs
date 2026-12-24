@@ -201,14 +201,32 @@ fn header_size(b: &[u8]) -> Option<(u32, u32)> {
             _ => Some((le(26, 2)? & 0x3fff, le(28, 2)? & 0x3fff)),
         };
     }
+    if b.starts_with(b"II*\0") || b.starts_with(b"MM\0*") {
+        // Tags 256 and 257 of the first directory, a short or a long.
+        let get = |i, n| if b[0] == b'I' { le(i, n) } else { be(i, n) };
+        let dir = get(4, 4)? as usize;
+        let tag = |want| (0..get(dir, 2)? as usize).map(|k| dir + 2 + 12 * k)
+            .find(|&e| get(e, 2) == Some(want))
+            .and_then(|e| get(e + 8, if get(e + 2, 2) == Some(3) { 2 } else { 4 }));
+        return Some((tag(256)?, tag(257)?));
+    }
+    if b.get(4..8) == Some(b"ftyp".as_slice()) {
+        // AVIF and HEIF: the largest of the "ispe" (image size) boxes.
+        return b.windows(4).enumerate().filter(|(_, w)| w == b"ispe")
+            .filter_map(|(i, _)| Some((be(i + 8, 4)?, be(i + 12, 4)?)))
+            .max_by_key(|&(w, h)| u64::from(w) * u64::from(h));
+    }
     if b.starts_with(b"\xff\xd8") {
         // Walk the segments to the frame header (SOF0..SOF15, less DHT, JPG and DAC).
         let mut i = 2;
-        while b.get(i) == Some(&0xff) {
+        loop {
+            // Decoders skip stray bytes between segments, so this must too.
+            i += b.get(i..)?.iter().position(|&x| x == 0xff)?;
             let m = *b.get(i + 1)?;
             match m {
                 0xff => i += 1,
-                0x01 | 0xd0..=0xd8 => i += 2,
+                0x00 | 0x01 | 0xd0..=0xd8 => i += 2,
+                0xd9 | 0xda => return None,
                 0xc0..=0xcf if !matches!(m, 0xc4 | 0xc8 | 0xcc) => return Some((be(i + 7, 2)?, be(i + 5, 2)?)),
                 _ => i += 2 + be(i + 2, 2)? as usize,
             }
@@ -710,6 +728,23 @@ pub(crate) mod tests {
         assert_eq!(header_size(&jpeg), Some((0x5678, 0x1234)));
         assert_eq!(header_size(b"GIF89a\x01\x02\x03\x04"), Some((0x0201, 0x0403)));
         assert_eq!(header_size(b"not a picture"), None);
+        // TIFF (either byte order), AVIF/HEIF, and a JPEG with stray bytes before a marker
+        let tiff = |w: u32, h: u32| {
+            let mut t = b"II*\0\x08\0\0\0\x02\0".to_vec();
+            for (tag, v) in [(256u16, w), (257, h)] {
+                t.extend([tag.to_le_bytes().as_slice(), &4u16.to_le_bytes(), &1u32.to_le_bytes(), &v.to_le_bytes()].concat());
+            }
+            t
+        };
+        assert_eq!(header_size(&tiff(25_000, 24_000)), Some((25_000, 24_000)));
+        assert_eq!(header_size(b"MM\0*\0\0\0\x08\0\x02\x01\0\0\x03\0\0\0\x01\x01\x02\0\0\x01\x01\0\x03\0\0\0\x01\x03\x04\0\0"), Some((0x0102, 0x0304)));
+        let avif = [b"\0\0\0\x1cftypavif....ispe\0\0\0\0".as_slice(), &9000u32.to_be_bytes(), &8000u32.to_be_bytes()].concat();
+        assert_eq!(header_size(&avif), Some((9000, 8000)));
+        let stray = [0xff, 0xd8, 0, 0, 0xff, 0xc0, 0, 11, 8, 0x12, 0x34, 0x56, 0x78, 1, 0, 0, 0];
+        assert_eq!(header_size(&stray), Some((0x5678, 0x1234)));
+        std::fs::write(d.join("bomb.tif"), tiff(25_000, 25_000)).unwrap();
+        draw("![t](bomb.tif)\n");
+        assert!(text().contains("[image too large: t]"), "{}", text());
 
         draw("![big](huge.svg)\n");
         assert!(text().contains("[image too large: big]"), "{}", text());
