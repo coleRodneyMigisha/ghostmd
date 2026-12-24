@@ -15,6 +15,7 @@ fn gtk_suite() {
     crate::pane::tests::edit_save_conflict_flow();
     crate::pane::tests::external_change_flow();
     crate::pane::tests::watcher_roundtrip();
+    crate::pane::tests::data_loss_flow();
     crate::pane::tests::scroll_mapping();
     crate::live_config::tests::zoom_flow();
     crate::sidebar::tests::browse_flow();

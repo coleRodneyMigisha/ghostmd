@@ -2,8 +2,8 @@
 //! used to detect external changes. No GTK types here.
 
 use std::fs;
-use std::io;
-use std::os::unix::fs::MetadataExt;
+use std::io::{self, Read};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
@@ -28,13 +28,43 @@ pub struct FileStamp {
     pub mtime: SystemTime,
     pub size: u64,
     pub ino: u64,
+    /// Of the content: a write can keep size and mtime. None if it cannot be read.
+    pub hash: Option<u64>,
 }
 
 impl FileStamp {
     pub fn of(path: &Path) -> io::Result<FileStamp> {
         let m = fs::metadata(path)?; // follows symlinks
-        Ok(FileStamp { mtime: m.modified()?, size: m.len(), ino: m.ino() })
+        let hash = read_regular(path, MAX_DOC).ok().map(|(_, b)| content_hash(&b));
+        Ok(FileStamp { mtime: m.modified()?, size: m.len(), ino: m.ino(), hash })
     }
+}
+
+/// Largest document opened; far beyond what the views can show comfortably.
+pub const MAX_DOC: u64 = 32 << 20;
+
+fn content_hash(b: &[u8]) -> u64 {
+    use std::hash::{DefaultHasher, Hasher};
+    let mut h = DefaultHasher::new();
+    h.write(b);
+    h.finish()
+}
+
+/// Read a whole regular file of at most `max` bytes. A pipe or device would block or
+/// never end, so it is refused (O_NONBLOCK keeps even the open from waiting).
+pub fn read_regular(path: &Path, max: u64) -> io::Result<(fs::Metadata, Vec<u8>)> {
+    const O_NONBLOCK: i32 = 0o4000;
+    let f = fs::OpenOptions::new().read(true).custom_flags(O_NONBLOCK).open(path)?;
+    let meta = f.metadata()?;
+    if !meta.is_file() {
+        return Err(io::Error::other("not a regular file"));
+    }
+    let mut bytes = Vec::new();
+    f.take(max + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > max {
+        return Err(io::Error::other("file is too large"));
+    }
+    Ok((meta, bytes))
 }
 
 /// Absolute form of `path` with `.` and `..` removed (lexically; symlinks are kept, so
@@ -58,28 +88,36 @@ pub struct Document {
     pub path: Option<PathBuf>,
     /// Stamp of the file as last loaded or saved; None for a new document.
     pub stamp: Option<FileStamp>,
-    /// True when the file was not valid UTF-8: shown lossily, never saved.
+    /// True when the buffer cannot hold the file exactly: shown lossily, never saved.
     pub read_only: bool,
+    /// Why, when `read_only`.
+    pub why: &'static str,
 }
 
 impl Document {
     pub fn empty() -> Document {
-        Document { path: None, stamp: None, read_only: false }
+        Document { path: None, stamp: None, read_only: false, why: "" }
     }
 
     /// Read a file without touching it (no writes, no metadata changes).
     /// Returns the document and the text to display.
     pub fn load(path: &Path) -> io::Result<(Document, String)> {
-        let stamp = FileStamp::of(path)?;
-        let bytes = fs::read(path)?;
-        let (text, read_only) = match String::from_utf8(bytes) {
-            Ok(s) => (s, false),
-            Err(e) => (String::from_utf8_lossy(e.as_bytes()).into_owned(), true),
+        let (m, bytes) = read_regular(path, MAX_DOC)?;
+        let stamp = FileStamp { mtime: m.modified()?, size: m.len(), ino: m.ino(), hash: Some(content_hash(&bytes)) };
+        let (mut text, mut why) = match String::from_utf8(bytes) {
+            Ok(s) => (s, ""),
+            Err(e) => (String::from_utf8_lossy(e.as_bytes()).into_owned(), "not UTF-8"),
         };
+        // GtkTextBuffer ends a string at NUL.
+        if text.contains('\0') {
+            text = text.replace('\0', "\u{fffd}");
+            why = "has NUL bytes";
+        }
         let doc = Document {
             path: Some(path.to_path_buf()),
             stamp: Some(stamp),
-            read_only,
+            read_only: !why.is_empty(),
+            why,
         };
         Ok((doc, text))
     }
@@ -116,6 +154,34 @@ mod tests {
         let (doc, _) = Document::load(&p).unwrap();
         assert!(doc.read_only);
         fs::remove_file(&p).unwrap();
+    }
+
+    #[test]
+    fn a_nul_byte_opens_read_only() {
+        // GtkTextBuffer cannot hold NUL: the buffer stayed empty and a save emptied the file.
+        let p = tmp("nul.md");
+        fs::write(&p, b"# t\nbefore\0after\n").unwrap();
+        let (doc, text) = Document::load(&p).unwrap();
+        assert!(doc.read_only);
+        assert!(!text.contains('\0') && text.contains("before") && text.contains("after"));
+        fs::remove_file(&p).unwrap();
+    }
+
+    #[test]
+    fn pipes_devices_and_huge_files_are_refused() {
+        let fifo = tmp("fifo.md");
+        assert!(std::process::Command::new("mkfifo").arg(&fifo).status().unwrap().success());
+        let huge = tmp("huge.md");
+        fs::File::create(&huge).unwrap().set_len(40 << 20).unwrap();
+        for p in [fifo.clone(), huge.clone(), PathBuf::from("/dev/null")] {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let q = p.clone();
+            std::thread::spawn(move || tx.send(Document::load(&q).is_err()));
+            let refused = rx.recv_timeout(std::time::Duration::from_secs(5));
+            assert_eq!(refused, Ok(true), "{}", p.display());
+        }
+        fs::remove_file(&fifo).unwrap();
+        fs::remove_file(&huge).unwrap();
     }
 
     #[test]

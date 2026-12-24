@@ -20,11 +20,21 @@ impl From<io::Error> for SaveError {
     }
 }
 
+/// Where a dangling symlink points, so that writing recreates the file, not the link.
+fn follow_links(path: &Path) -> std::path::PathBuf {
+    let mut p = path.to_path_buf();
+    for _ in 0..40 {
+        let Ok(to) = fs::read_link(&p) else { break };
+        p = p.parent().unwrap_or(Path::new("")).join(to);
+    }
+    p
+}
+
 /// Write `bytes` to `path`. If `expected` is Some, the file on disk must still
 /// match it, else `ExternalChange` is returned and nothing is written.
 /// Symlinks are resolved so the link itself is kept. Returns the new stamp.
 pub fn write_atomic(path: &Path, bytes: &[u8], expected: Option<FileStamp>) -> Result<FileStamp, SaveError> {
-    let target = if path.exists() { fs::canonicalize(path)? } else { path.to_path_buf() };
+    let target = if path.exists() { fs::canonicalize(path)? } else { follow_links(path) };
 
     if let Some(exp) = expected {
         match FileStamp::of(&target) {
@@ -35,7 +45,12 @@ pub fn write_atomic(path: &Path, bytes: &[u8], expected: Option<FileStamp>) -> R
 
     let dir = target.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
     let name = target.file_name().ok_or_else(|| io::Error::other("no file name"))?;
-    let tmp = dir.join(format!(".{}.ghostmd-{}.tmp", name.to_string_lossy(), std::process::id()));
+    // Cut the name so that the temporary one stays within the 255 bytes a name may have.
+    let mut short = name.to_string_lossy().into_owned();
+    while short.len() > 200 {
+        short.pop();
+    }
+    let tmp = dir.join(format!(".{short}.ghostmd-{}.tmp", std::process::id()));
 
     let result = (|| -> io::Result<()> {
         let mut f: File = OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp)?;
@@ -82,6 +97,41 @@ mod tests {
         assert_eq!(fs::metadata(&p).unwrap().permissions().mode() & 0o777, 0o640);
         // no temp files left
         assert_eq!(fs::read_dir(&d).unwrap().count(), 1);
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn a_name_at_the_length_limit_saves() {
+        let d = dir("long");
+        let p = d.join(format!("{}.md", "n".repeat(252)));
+        fs::write(&p, "x").unwrap();
+        write_atomic(&p, b"y", Some(FileStamp::of(&p).unwrap())).unwrap();
+        assert_eq!(fs::read(&p).unwrap(), b"y");
+        assert_eq!(fs::read_dir(&d).unwrap().count(), 1);
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn refuses_a_change_that_keeps_size_and_mtime() {
+        let d = dir("same");
+        let p = d.join("a.md");
+        fs::write(&p, "AAAA").unwrap();
+        let st = FileStamp::of(&p).unwrap();
+        fs::write(&p, "BBBB").unwrap();
+        fs::File::options().write(true).open(&p).unwrap().set_modified(st.mtime).unwrap();
+        assert!(matches!(write_atomic(&p, b"mine", Some(st)), Err(SaveError::ExternalChange)));
+        assert_eq!(fs::read(&p).unwrap(), b"BBBB");
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn a_dangling_symlink_stays_a_link() {
+        let d = dir("dangling");
+        let link = d.join("link.md");
+        std::os::unix::fs::symlink("real.md", &link).unwrap();
+        write_atomic(&link, b"back", None).unwrap();
+        assert!(fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+        assert_eq!(fs::read(d.join("real.md")).unwrap(), b"back");
         fs::remove_dir_all(&d).unwrap();
     }
 

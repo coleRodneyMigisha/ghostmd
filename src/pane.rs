@@ -484,6 +484,8 @@ impl Pane {
         let cur = self.sh();
         match Shared::find(&abs) {
             Some(other) if !Rc::ptr_eq(&other, &cur) => self.attach(other),
+            // Already shared with another split: reading it again would make a second copy.
+            Some(_) if !self.is_last_view() => {}
             _ if !self.is_last_view() => {
                 let fresh = Shared::new();
                 fresh.read(&abs)?;
@@ -715,12 +717,20 @@ impl Pane {
             (d.path.clone(), d.stamp, d.read_only)
         };
         if ro {
-            return SaveOutcome::Failed("file is not valid UTF-8; opened read-only to avoid corrupting it".into());
+            let why = sh.doc.borrow().why;
+            let why = if why == "not UTF-8" { "is not valid UTF-8" } else { why };
+            return SaveOutcome::Failed(format!("file {why}; opened read-only to avoid corrupting it"));
         }
         let Some(path) = path else { return SaveOutcome::NeedPath };
         let was_missing = sh.missing.get();
         if was_missing && !force {
             return SaveOutcome::Missing;
+        }
+        // "Recreate": the folder may have gone with the file.
+        if let Some(dir) = path.parent().filter(|d| was_missing && !d.exists()) {
+            if let Err(e) = std::fs::create_dir_all(dir) {
+                return SaveOutcome::Failed(e.to_string());
+            }
         }
         let text = sh.buffer.text(&sh.buffer.start_iter(), &sh.buffer.end_iter(), false);
         match save::write_atomic(&path, text.as_bytes(), if force { None } else { stamp }) {
@@ -741,13 +751,18 @@ impl Pane {
 
     pub fn save_as(&self, path: &Path) -> SaveOutcome {
         let sh = self.sh();
-        {
+        let (old_path, old_stamp) = {
             let abs = crate::document::normal_path(path);
             let mut d = sh.doc.borrow_mut();
-            d.path = Some(abs);
-            d.stamp = None;
-        }
+            (d.path.replace(abs), d.stamp.take())
+        };
         let out = self.save(true);
+        if !matches!(out, SaveOutcome::Saved) {
+            // Nothing was written: the next Ctrl+S must ask again, not reuse this path.
+            let mut d = sh.doc.borrow_mut();
+            d.path = old_path;
+            d.stamp = old_stamp;
+        }
         sh.arm_watcher();
         for p in sh.panes() {
             p.read_stale.set(true);
@@ -763,7 +778,7 @@ impl Pane {
         let name = d.path.as_ref().map(|p| tilde(p)).unwrap_or_else(|| "[no file]".into());
         let mut s = name;
         if sh.buffer.is_modified() { s.push_str(" ●"); }
-        if d.read_only { s.push_str(" (read-only: not UTF-8)"); }
+        if d.read_only { s.push_str(&format!(" (read-only: {})", d.why)); }
         if sh.missing.get() { s.push_str(" [missing on disk]"); }
         self.path_label.set_text(&s);
         self.mode_label.set_text(self.mode().label());
@@ -854,6 +869,38 @@ pub(crate) mod tests {
         assert_eq!(fs::read_to_string(&p).unwrap(), "disk wins\n");
         assert!(!pane.sh().missing.get());
         fs::remove_file(&p).unwrap();
+    }
+
+    /// Ways the buffer or the file used to be lost.
+    pub(crate) fn data_loss_flow() {
+        let d = std::env::temp_dir().join(format!("ghostmd-loss-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(d.join("sub")).unwrap();
+
+        // a failed "save as" keeps the document as it was: no path, so it asks again
+        let pane = Pane::new();
+        pane.buf().insert(&mut pane.buf().end_iter(), "new text");
+        assert!(matches!(pane.save_as(&d.join("nodir/x.md")), SaveOutcome::Failed(_)));
+        assert_eq!(pane.path(), None);
+        assert!(matches!(pane.save(false), SaveOutcome::NeedPath));
+
+        // "Recreate" brings back a removed folder
+        let p = d.join("sub/a.md");
+        fs::write(&p, "kept\n").unwrap();
+        let pane = Pane::new();
+        pane.load(&p).unwrap();
+        fs::remove_dir_all(d.join("sub")).unwrap();
+        pane.check_disk();
+        assert!(matches!(pane.save(true), SaveOutcome::Saved));
+        assert_eq!(fs::read_to_string(&p).unwrap(), "kept\n");
+
+        // opening the same file again in a split keeps the one shared document
+        let split = pane.split_off();
+        pane.buf().insert(&mut pane.buf().end_iter(), "edit");
+        split.load(&p).unwrap();
+        assert!(Rc::ptr_eq(&pane.sh(), &split.sh()));
+        assert_eq!(buf_text(&split), "kept\nedit");
+        fs::remove_dir_all(&d).unwrap();
     }
 
     fn spin(ms: u64) {
