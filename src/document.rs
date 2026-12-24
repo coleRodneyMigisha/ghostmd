@@ -84,6 +84,11 @@ pub fn normal_path(path: &Path) -> PathBuf {
     out
 }
 
+/// `read_regular` for settings and other text files.
+pub fn read_text(path: &Path, max: u64) -> io::Result<String> {
+    String::from_utf8(read_regular(path, max)?.1).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
+}
+
 pub struct Document {
     pub path: Option<PathBuf>,
     /// Stamp of the file as last loaded or saved; None for a new document.

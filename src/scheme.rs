@@ -111,7 +111,7 @@ pub fn probe() -> Option<sourceview5::StyleScheme> {
 fn put(id: &str, text: &str) -> Option<sourceview5::StyleScheme> {
     let dir = dir()?;
     let file = dir.join(format!("{id}.xml"));
-    let changed = fs::read_to_string(&file).map_or(true, |old| old != text);
+    let changed = crate::document::read_text(&file, 1 << 20).map_or(true, |old| old != text);
     if changed {
         fs::create_dir_all(&dir).ok()?;
         let tmp = dir.join(format!("{id}.xml.tmp"));

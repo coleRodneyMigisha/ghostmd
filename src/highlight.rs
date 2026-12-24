@@ -167,7 +167,7 @@ pub fn editor_language() -> Option<sourceview5::Language> {
             std::fs::create_dir_all(&dir).ok()?;
             let file = dir.join(format!("{EDITOR_LANG_ID}.lang"));
             let text = editor_lang_xml(&ids);
-            if std::fs::read_to_string(&file).ok().as_deref() != Some(text.as_str()) {
+            if crate::document::read_text(&file, 1 << 20).ok().as_deref() != Some(text.as_str()) {
                 let tmp = dir.join(format!("{EDITOR_LANG_ID}.lang.tmp"));
                 std::fs::write(&tmp, &text).ok()?;
                 std::fs::rename(&tmp, &file).ok()?;

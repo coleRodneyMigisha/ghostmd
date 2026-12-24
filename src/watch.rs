@@ -12,28 +12,31 @@ use std::time::{Duration, Instant};
 #[derive(Debug)]
 pub struct Debouncer {
     quiet: Duration,
+    first: Option<Instant>,
     last: Option<Instant>,
 }
 
 impl Debouncer {
     pub fn new(quiet: Duration) -> Self {
-        Debouncer { quiet, last: None }
+        Debouncer { quiet, first: None, last: None }
     }
 
     pub fn event(&mut self, now: Instant) {
+        self.first.get_or_insert(now);
         self.last = Some(now);
     }
 
-    /// When the pending burst will be ready, if there is one.
+    /// When the pending burst will be ready, if there is one: after a quiet period, or
+    /// eight of them after it began, so that writes without pause cannot put it off.
     pub fn deadline(&self) -> Option<Instant> {
-        self.last.map(|t| t + self.quiet)
+        Some((self.last? + self.quiet).min(self.first? + self.quiet * 8))
     }
 
     /// True once, when a pending burst has been quiet long enough.
     pub fn fire(&mut self, now: Instant) -> bool {
         match self.deadline() {
             Some(d) if now >= d => {
-                self.last = None;
+                (self.first, self.last) = (None, None);
                 true
             }
             _ => false,
@@ -161,6 +164,19 @@ mod tests {
         assert!(d.fire(t0 + Duration::from_millis(220)));
         assert!(!d.fire(t0 + Duration::from_millis(500)), "fires once per burst");
         assert_eq!(d.deadline(), None);
+    }
+
+    #[test]
+    fn a_file_written_without_pause_still_fires() {
+        let t0 = Instant::now();
+        let mut d = Debouncer::new(Duration::from_millis(150));
+        let fired = (0..100).any(|i| {
+            let now = t0 + Duration::from_millis(100 * i);
+            let ready = d.fire(now);
+            d.event(now);
+            ready
+        });
+        assert!(fired);
     }
 
     #[test]

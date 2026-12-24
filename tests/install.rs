@@ -109,3 +109,40 @@ fn set_and_unset_default_roundtrip() {
     assert!(!home.join("state/ghostmd/previous-defaults").exists());
     fs::remove_dir_all(&home).unwrap();
 }
+
+#[test]
+fn unset_gives_back_what_was_there() {
+    use std::os::unix::fs::PermissionsExt;
+    if !has("xdg-mime") {
+        eprintln!("xdg-mime not installed, skipping");
+        return;
+    }
+    let home = tmp("linked");
+    fs::create_dir_all(home.join("config")).unwrap();
+    // a dotfile link, a spaced entry holding a list of two apps, a list in another section
+    let real = home.join("dotfiles.list");
+    fs::write(&real, "[Added Associations]\ntext/markdown=x.desktop;\n[Default Applications]\ntext/markdown = a.desktop;b.desktop;\ntext/html=keep.desktop\n").unwrap();
+    let conf = home.join("config/mimeapps.list");
+    std::os::unix::fs::symlink(&real, &conf).unwrap();
+    script(&home, "set");
+    script(&home, "set");
+    fs::set_permissions(&real, fs::Permissions::from_mode(0o600)).unwrap();
+    script(&home, "unset");
+    assert!(fs::symlink_metadata(&conf).unwrap().file_type().is_symlink(), "the link was replaced");
+    assert_eq!(fs::metadata(&real).unwrap().permissions().mode() & 0o777, 0o600);
+    let after = fs::read_to_string(&real).unwrap();
+    assert!(!after.contains("ghostmd"), "{after}");
+    for keep in ["text/markdown=a.desktop;b.desktop;", "text/markdown=x.desktop;", "text/html=keep.desktop"] {
+        assert!(after.contains(keep), "{keep}: {after}");
+    }
+
+    // a choice made after the first "set" is the one that comes back
+    fs::write(&real, "").unwrap();
+    script(&home, "set");
+    fs::write(&real, "[Default Applications]\ntext/markdown=c.desktop\n").unwrap();
+    script(&home, "set");
+    script(&home, "unset");
+    let after = fs::read_to_string(&real).unwrap();
+    assert!(after.contains("text/markdown=c.desktop") && !after.contains("ghostmd"), "{after}");
+    fs::remove_dir_all(&home).unwrap();
+}

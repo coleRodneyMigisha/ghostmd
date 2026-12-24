@@ -1,5 +1,6 @@
 //! Command line parsing (no GTK).
 
+use std::ffi::OsString;
 use std::path::PathBuf;
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -18,10 +19,10 @@ pub struct Cli {
 
 use gtk4::prelude::FileExt;
 
-fn to_path(arg: &str) -> PathBuf {
+fn to_path(arg: OsString) -> PathBuf {
     // File managers and launchers may pass file:// URIs.
-    if arg.starts_with("file://") {
-        if let Some(p) = gtk4::gio::File::for_uri(arg).path() {
+    if let Some(uri) = arg.to_str().filter(|a| a.starts_with("file://")) {
+        if let Some(p) = gtk4::gio::File::for_uri(uri).path() {
             return p;
         }
     }
@@ -29,16 +30,22 @@ fn to_path(arg: &str) -> PathBuf {
 }
 
 /// `args` excludes the program name. Each element is one path, so spaces need no care.
-/// After `--` everything is a file name. Unknown `--options` are ignored.
-pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Cli {
+/// Names need not be UTF-8. After `--` everything is a file name. Unknown `--options`
+/// are ignored.
+pub fn parse<I>(args: I) -> Cli
+where
+    I: IntoIterator,
+    I::Item: Into<OsString>,
+{
     let mut cli = Cli::default();
     let mut only_files = false;
     for a in args {
-        if only_files || !a.starts_with('-') || a == "-" {
-            cli.files.push(to_path(&a));
+        let a: OsString = a.into();
+        if only_files || !a.as_encoded_bytes().starts_with(b"-") || a == "-" {
+            cli.files.push(to_path(a));
             continue;
         }
-        match a.as_str() {
+        match a.to_str().unwrap_or("") {
             "--" => only_files = true,
             "--version" | "-V" => cli.version = true,
             "--help" | "-h" => cli.help = true,
@@ -97,6 +104,15 @@ mod tests {
         let c = p(&["--edit", "--measure", "--unknown", "--new-window", "x.md"]);
         assert!(c.edit && c.measure && c.new_window);
         assert_eq!(c.files, vec![PathBuf::from("x.md")]);
+    }
+
+    #[test]
+    fn a_name_that_is_not_utf8_is_kept_as_it_is() {
+        use std::os::unix::ffi::OsStringExt;
+        let raw = std::ffi::OsString::from_vec(b"caf\xe9.md".to_vec());
+        let c = parse([std::ffi::OsString::from("--edit"), raw.clone()]);
+        assert!(c.edit);
+        assert_eq!(c.files, vec![PathBuf::from(raw)]);
     }
 
     #[test]

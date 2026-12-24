@@ -58,7 +58,10 @@ pub fn is_markdown(p: &Path) -> bool {
 }
 
 fn classify_path(p: PathBuf) -> Link {
-    if is_markdown(&p) { Link::Markdown(p) } else { Link::File(p) }
+    // No file has a NUL in its name, and GIO panics on one (`%00`).
+    if p.as_os_str().as_encoded_bytes().contains(&0) {
+        Link::Nothing
+    } else if is_markdown(&p) { Link::Markdown(p) } else { Link::File(p) }
 }
 
 /// `base_dir` is the directory of the document that contains the link.
@@ -154,6 +157,14 @@ mod tests {
         assert_eq!(r("#"), Link::Nothing);
         assert_eq!(r("  "), Link::Nothing);
         assert_eq!(resolve(None, "x.md"), Link::Markdown("x.md".into()));
+    }
+
+    #[test]
+    fn a_nul_byte_in_a_target_is_no_link() {
+        // GIO panics on such a path, which took the whole app down.
+        assert_eq!(r("a%00b"), Link::Nothing);
+        assert_eq!(r("x%00.md"), Link::Nothing);
+        assert_eq!(r("file:///tmp/a%00.desktop"), Link::Nothing);
     }
 
     #[test]

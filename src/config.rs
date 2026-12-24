@@ -222,7 +222,7 @@ pub fn load_with(path: &Path, src: &ghostty::Source) -> Loaded {
             Err(e) => fallback(format!("cannot write default config {}: {e}", path.display())),
         };
     }
-    match fs::read_to_string(path) {
+    match crate::document::read_text(path, 1 << 20) {
         Err(e) => fallback(format!("cannot read config: {e}")),
         Ok(text) => match Config::parse(&text) {
             Ok(config) => done(config, None, false),
@@ -313,6 +313,26 @@ mod tests {
         assert_eq!(config_path_from(None, Some("/xdg"), Some("/h")), Some("/xdg/ghostmd/config.toml".into()));
         assert_eq!(config_path_from(None, Some(""), Some("/h")), Some("/h/.config/ghostmd/config.toml".into()));
         assert_eq!(config_path_from(None, None, None), None);
+    }
+
+    #[test]
+    fn a_pipe_or_an_endless_file_does_not_stop_start_up() {
+        let d = std::env::temp_dir().join(format!("ghostmd-pipes-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        for n in ["config.toml", "state.toml", "config.ghostty"] {
+            assert!(std::process::Command::new("mkfifo").arg(d.join(n)).status().unwrap().success());
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        let dir = d.clone();
+        std::thread::spawn(move || {
+            let src = ghostty::Source { user_dir: Some(dir.clone()), theme_dirs: vec![] };
+            let loaded = load_with(&dir.join("config.toml"), &src);
+            let state = crate::state::load(&dir.join("state.toml"));
+            tx.send((loaded.error.is_some(), state == Default::default()))
+        });
+        assert_eq!(rx.recv_timeout(std::time::Duration::from_secs(5)), Ok((true, true)));
+        fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]

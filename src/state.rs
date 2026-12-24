@@ -67,7 +67,7 @@ pub fn path() -> Option<PathBuf> {
 
 /// Missing, unreadable or invalid files give the defaults; state is never worth an error.
 pub fn load(path: &Path) -> State {
-    fs::read_to_string(path).ok().and_then(|t| State::parse(&t)).unwrap_or_default()
+    crate::document::read_text(path, 64 << 10).ok().and_then(|t| State::parse(&t)).unwrap_or_default()
 }
 
 /// Write through a temp file and rename, so a crash never leaves half a file.

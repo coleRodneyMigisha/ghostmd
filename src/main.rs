@@ -41,7 +41,7 @@ fn main() -> glib::ExitCode {
         // SAFETY: single-threaded at this point, before GTK starts.
         unsafe { std::env::set_var("GSK_RENDERER", "cairo") };
     }
-    let cli = cli::parse(std::env::args().skip(1));
+    let cli = cli::parse(std::env::args_os().skip(1));
     if cli.version {
         println!("ghostmd {}", env!("CARGO_PKG_VERSION"));
         return glib::ExitCode::SUCCESS;
@@ -61,7 +61,7 @@ fn main() -> glib::ExitCode {
         let ctx = ctx.clone();
         // Runs in the first ghostmd, for its own command line and for later ones.
         app.connect_command_line(move |app, cl| {
-            let args = cl.arguments().into_iter().skip(1).map(|a| a.to_string_lossy().into_owned());
+            let args = cl.arguments().into_iter().skip(1);
             let mut cli = cli::parse(args);
             // Relative names are relative to the folder of the launch that named them.
             if let Some(cwd) = cl.cwd() {
@@ -94,7 +94,7 @@ fn main() -> glib::ExitCode {
             }
         }
     });
-    app.run_with_args(&std::env::args().collect::<Vec<_>>())
+    app.run()
 }
 
 /// Start-up timing and the screenshot aid (`--measure`, `GHOSTMD_SHOT`).

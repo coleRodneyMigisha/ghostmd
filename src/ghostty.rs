@@ -4,7 +4,6 @@
 
 use crate::contrast::{self, Rgb};
 use crate::theme::Theme;
-use std::fs;
 use std::path::{Path, PathBuf};
 
 /// The owner's theme, as Ghostty writes it. The built-in dark theme is this text mapped.
@@ -205,11 +204,7 @@ impl Source {
 }
 
 fn read_small(p: &Path) -> Result<String, String> {
-    let meta = fs::metadata(p).map_err(|e| e.to_string())?;
-    if meta.len() > MAX_FILE {
-        return Err("file is too large".into());
-    }
-    fs::read_to_string(p).map_err(|e| e.to_string())
+    crate::document::read_text(p, MAX_FILE).map_err(|e| e.to_string())
 }
 
 #[derive(Debug, Default)]
@@ -250,6 +245,7 @@ pub fn resolve(src: &Source, wanted: Option<&str>) -> Resolved {
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
     use super::*;
 
     fn tmp(name: &str) -> PathBuf {
