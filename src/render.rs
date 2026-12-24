@@ -7,9 +7,20 @@ use gtk4::{gdk, pango, TextBuffer, TextTag, TextView};
 use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 use crate::scrollmap::ScrollMap;
 use crate::theme::Theme;
-use std::path::Path;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 
 const MAX_IMG_W: f64 = 720.0;
+// Limits on what one document may cost: a few bytes of Markdown can name gigabytes.
+const MAX_IMG_BYTES: u64 = 32 << 20;
+/// Pixels of one picture as stored (a 64 Mpx photo), and of all decoded ones together.
+const MAX_IMG_PIXELS: i64 = 64_000_000;
+/// Beyond this a picture is decoded at this width (twice the width it is shown at).
+const DECODE_W: i32 = 1440;
+/// Table widgets per page; later tables are plain text.
+const MAX_TABLES: usize = 500;
+/// Characters a table may take once its columns are padded to equal width.
+const MAX_PADDED: usize = 2_000_000;
 
 /// Create the read-view tags, or update their colours in place (theme change).
 pub fn install_tags(buf: &TextBuffer, th: &Theme) {
@@ -195,6 +206,9 @@ struct Ctx<'a> {
     link: Option<(i32, String)>,
     out: Rendered,
     line_starts: Vec<usize>,
+    /// Decoded pictures with their original size, and the pixels they hold.
+    images: HashMap<PathBuf, (gdk::Texture, i32, i32)>,
+    image_pixels: i64,
 }
 
 impl Ctx<'_> {
@@ -307,11 +321,34 @@ impl Ctx<'_> {
         m
     }
 
-    fn image(&self, dest: &str, alt: &str) {
+    /// The picture at `path` and its original size; None if it is over the limits.
+    fn texture(&mut self, path: &Path) -> Option<(gdk::Texture, i32, i32)> {
+        if let Some(t) = self.images.get(path) {
+            return Some(t.clone());
+        }
+        let (_, w, h) = gtk4::gdk_pixbuf::Pixbuf::file_info(path)?;
+        if std::fs::metadata(path).ok()?.len() > MAX_IMG_BYTES || i64::from(w) * i64::from(h) > MAX_IMG_PIXELS {
+            return None;
+        }
+        let tex = if w > DECODE_W {
+            gdk::Texture::for_pixbuf(&gtk4::gdk_pixbuf::Pixbuf::from_file_at_scale(path, DECODE_W, -1, true).ok()?)
+        } else {
+            gdk::Texture::from_filename(path).ok()?
+        };
+        let pixels = i64::from(tex.width()) * i64::from(tex.height());
+        if self.image_pixels + pixels > MAX_IMG_PIXELS {
+            return None;
+        }
+        self.image_pixels += pixels;
+        self.images.insert(path.to_path_buf(), (tex.clone(), w, h));
+        Some((tex, w, h))
+    }
+
+    fn image(&mut self, dest: &str, alt: &str) {
         let path = self.base.map(|b| b.join(dest)).filter(|p| !dest.contains("://") && p.is_file());
         if let Some(p) = path {
-            if let Ok(tex) = gdk::Texture::from_filename(&p) {
-                let (w, h) = (tex.width() as f64, tex.height() as f64);
+            if let Some((tex, w, h)) = self.texture(&p) {
+                let (w, h) = (w as f64, h as f64);
                 let k = (MAX_IMG_W / w).min(1.0);
                 let pic = gtk4::Picture::for_paintable(&tex);
                 pic.set_can_shrink(true);
@@ -322,6 +359,9 @@ impl Ctx<'_> {
                 self.view.add_child_at_anchor(&pic, &anchor);
                 self.ins("\n", &[]);
                 return;
+            }
+            if gtk4::gdk_pixbuf::Pixbuf::file_info(&p).is_some() {
+                return self.ins(&format!("[image too large: {alt}]"), &["marker"]);
             }
         }
         self.ins(&format!("[image: {alt}]"), &["marker"]);
@@ -391,6 +431,11 @@ impl Ctx<'_> {
                 w[i] = w[i].max(c.chars().count());
             }
         }
+        // One long cell pads every row to its width: past the limit, leave them unaligned.
+        let padded = w.iter().map(|n| n + 3).sum::<usize>().saturating_mul(rows.len() + 3);
+        if padded > MAX_PADDED {
+            w = vec![1; cols];
+        }
         let line = |l: &str, m: &str, r: &str| -> String {
             let mut s = String::from(l);
             for (i, n) in w.iter().enumerate() {
@@ -408,7 +453,7 @@ impl Ctx<'_> {
                 let c = r.get(i).map(String::as_str).unwrap_or("");
                 out.push(' ');
                 out.push_str(&segs[ri].get(i).map(|s| self.cell_markup(s)).unwrap_or_default());
-                out.push_str(&" ".repeat(n - c.chars().count() + 1));
+                out.push_str(&" ".repeat(n.saturating_sub(c.chars().count()) + 1));
                 out.push('│');
             }
             out.push('\n');
@@ -419,6 +464,12 @@ impl Ctx<'_> {
         out.push_str(&line("└", "┴", "┘"));
         // One anchored widget per table, so a wide table scrolls sideways by itself.
         let base = (18 * self.quote.min(6) + 22 * self.lists.len().min(8) as u32) as i32;
+        if self.out.tables.len() >= MAX_TABLES {
+            let plain = gtk4::pango::parse_markup(&out, '\0').map_or_else(|_| String::new(), |m| m.1.to_string());
+            self.ins(&plain, &["table"]);
+            self.ins("\n", &[]);
+            return;
+        }
         let (sw, label) = crate::readview::table_widget(out.trim_end_matches('\n'), self.view);
         self.out.table_labels.push(label);
         let w = self.view.visible_rect().width() - base;
@@ -454,7 +505,7 @@ pub fn render(buf: &TextBuffer, view: &TextView, src: &str, base: Option<&Path>,
         inline: vec![], heading: None, quote: 0, lists: vec![], in_code: false,
         code: String::new(), code_info: None, look,
         in_table: false, rows: vec![], row: vec![], cell: vec![], cell_link: None, pending: String::new(), image: None,
-        link: None, out: Rendered::default(), line_starts,
+        link: None, out: Rendered::default(), line_starts, images: HashMap::new(), image_pixels: 0,
     };
     for (ev, range) in Parser::new_ext(src, opts).into_offset_iter() {
         if !matches!(ev, Event::Text(_) | Event::SoftBreak | Event::HardBreak) {
@@ -556,8 +607,46 @@ pub fn render(buf: &TextBuffer, view: &TextView, src: &str, base: Option<&Path>,
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    /// Run from `gtk_suite`: a small file must not cost unbounded memory.
+    pub(crate) fn limits_flow() {
+        let d = std::env::temp_dir().join(format!("ghostmd-limits-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let svg = |n: &str, w: u32, h: u32| std::fs::write(d.join(n),
+            format!("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{w}\" height=\"{h}\"><rect width=\"9\" height=\"9\"/></svg>")).unwrap();
+        svg("huge.svg", 9000, 9000);
+        svg("wide.svg", 3000, 200);
+        let buf = gtk4::TextBuffer::new(None);
+        install_tags(&buf, &Theme::dark());
+        let view: TextView = crate::readview::ReadView::new(&buf).upcast();
+        let draw = |src: &str| render(&buf, &view, src, Some(&d), CodeLook::default());
+        let text = || buf.text(&buf.start_iter(), &buf.end_iter(), false).to_string();
+
+        draw("![big](huge.svg)\n");
+        assert!(text().contains("[image too large: big]"), "{}", text());
+
+        // a large picture is decoded no bigger than it is shown, and once per file
+        draw("![a](wide.svg)\n\n![b](wide.svg)\n");
+        let pics: Vec<gtk4::gdk::Paintable> = [0, 2].iter().map(|&l| {
+            let anchor = buf.iter_at_line(l).unwrap().child_anchor().unwrap();
+            anchor.widgets()[0].clone().downcast::<gtk4::Picture>().unwrap().paintable().unwrap()
+        }).collect();
+        assert!(pics[0].intrinsic_width() <= 1440, "{}", pics[0].intrinsic_width());
+        assert_eq!(pics[0], pics[1]);
+
+        // one long cell must not pad every row to its width
+        let out = draw(&format!("|a|\n|-|\n|{}|\n{}", "x".repeat(20_000), "|b|\n".repeat(500)));
+        let n = out.table_labels[0].text().len();
+        assert!(n < 200_000, "{n}");
+
+        // past a few hundred tables the rest are plain text, not widgets
+        let out = draw(&"|h|\n|-|\n|cell|\n\n".repeat(600));
+        assert!(out.tables.len() <= 500, "{}", out.tables.len());
+        assert!(text().contains("cell"));
+        std::fs::remove_dir_all(&d).unwrap();
+    }
 
     #[test]
     fn geometry_and_indent() {

@@ -9,6 +9,7 @@ fn gtk_suite() {
     }
     sourceview5::init();
     crate::highlight::tests::highlight_flow();
+    crate::render::tests::limits_flow();
     crate::readview::tests::code_panel_flow();
     crate::readview::tests::table_flow();
     crate::readview::tests::mention_flow();
