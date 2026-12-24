@@ -222,8 +222,15 @@ fn header_size(b: &[u8]) -> Option<(u32, u32)> {
 /// which also covers SVG, and the decode size chosen there.
 fn decode(path: &Path) -> Picture {
     let bytes = crate::document::read_regular(path, MAX_IMG_BYTES).map_err(|_| "image")?.1;
-    if header_size(&bytes).is_some_and(|(w, h)| u64::from(w) * u64::from(h) > MAX_IMG_PIXELS as u64) {
-        return Err("image too large");
+    if let Some((w, h)) = header_size(&bytes) {
+        if u64::from(w) * u64::from(h) > MAX_IMG_PIXELS as u64 {
+            return Err("image too large");
+        }
+        // Small enough as it is: GTK's own loader, which keeps the pixels exactly.
+        if w <= DECODE_W as u32 {
+            let tex = gdk::Texture::from_bytes(&gtk4::glib::Bytes::from_owned(bytes)).map_err(|_| "image")?;
+            return Ok((tex, w as i32, h as i32));
+        }
     }
     let loader = gtk4::gdk_pixbuf::PixbufLoader::new();
     let size = Rc::new(Cell::new((0, 0)));
