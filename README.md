@@ -62,7 +62,7 @@ The new pane shows the same file. Both panes share one document: an edit in one 
 
 Links, Ctrl+O, Alt+Left and the side panel act on the focused pane (its mode label is in the accent colour, the others are dimmed). Ctrl+click on a link opens it in a new split to the right. Opening a file that another pane already shows joins that document instead of reading the file twice. Opening another file in a pane whose document is still shown elsewhere asks nothing, because the edits stay in the other pane. The layout is not remembered: a restart opens one pane per file given.
 
-A file that is not UTF-8, or has NUL bytes, opens read-only. A pipe, a device or a file over 32 MiB is not opened.
+A file that is not UTF-8, or has NUL bytes, opens read-only. A pipe, a device or a file over 32 MiB is not opened. A picture over 64 megapixels or 32 MiB is shown as `[image too large: …]`.
 
 If the file changes on disk: a clean buffer reloads by itself within about a second; with unsaved edits a bar asks "Reload / Keep mine". If it is deleted or moved, the buffer stays, the status line says so, and Ctrl+S offers to recreate it.
 

@@ -7,7 +7,9 @@ use gtk4::{gdk, pango, TextBuffer, TextTag, TextView};
 use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 use crate::scrollmap::ScrollMap;
 use crate::theme::Theme;
+use std::cell::Cell;
 use std::collections::HashMap;
+use std::rc::Rc;
 use std::path::{Path, PathBuf};
 
 const MAX_IMG_W: f64 = 720.0;
@@ -176,6 +178,77 @@ pub struct Rendered {
     pub table_labels: Vec<gtk4::Label>,
 }
 
+/// A decoded picture and its original width and height, or why there is none.
+type Picture = Result<(gdk::Texture, i32, i32), &'static str>;
+
+/// Width and height written in the header of the common bitmap formats.
+fn header_size(b: &[u8]) -> Option<(u32, u32)> {
+    let be = |i: usize, n: usize| b.get(i..i + n).map(|s| s.iter().fold(0u32, |v, &x| v << 8 | u32::from(x)));
+    let le = |i: usize, n: usize| b.get(i..i + n).map(|s| s.iter().rev().fold(0u32, |v, &x| v << 8 | u32::from(x)));
+    if b.starts_with(b"\x89PNG") {
+        return Some((be(16, 4)?, be(20, 4)?));
+    }
+    if b.starts_with(b"GIF8") {
+        return Some((le(6, 2)?, le(8, 2)?));
+    }
+    if b.starts_with(b"BM") {
+        return Some((le(18, 4)?, (le(22, 4)? as i32).unsigned_abs()));
+    }
+    if b.starts_with(b"RIFF") && b.get(8..12) == Some(b"WEBP".as_slice()) {
+        return match b.get(12..16)? {
+            b"VP8X" => Some((le(24, 3)? + 1, le(27, 3)? + 1)),
+            b"VP8L" => le(21, 4).map(|v| ((v & 0x3fff) + 1, (v >> 14 & 0x3fff) + 1)),
+            _ => Some((le(26, 2)? & 0x3fff, le(28, 2)? & 0x3fff)),
+        };
+    }
+    if b.starts_with(b"\xff\xd8") {
+        // Walk the segments to the frame header (SOF0..SOF15, less DHT, JPG and DAC).
+        let mut i = 2;
+        while b.get(i) == Some(&0xff) {
+            let m = *b.get(i + 1)?;
+            match m {
+                0xff => i += 1,
+                0x01 | 0xd0..=0xd8 => i += 2,
+                0xc0..=0xcf if !matches!(m, 0xc4 | 0xc8 | 0xcc) => return Some((be(i + 7, 2)?, be(i + 5, 2)?)),
+                _ => i += 2 + be(i + 2, 2)? as usize,
+            }
+        }
+    }
+    None
+}
+
+/// Read and decode one picture within the limits. A header that says it
+/// is too large never reaches a decoder. Otherwise the size is taken from the loader,
+/// which also covers SVG, and the decode size chosen there.
+fn decode(path: &Path) -> Picture {
+    let bytes = crate::document::read_regular(path, MAX_IMG_BYTES).map_err(|_| "image")?.1;
+    if header_size(&bytes).is_some_and(|(w, h)| u64::from(w) * u64::from(h) > MAX_IMG_PIXELS as u64) {
+        return Err("image too large");
+    }
+    let loader = gtk4::gdk_pixbuf::PixbufLoader::new();
+    let size = Rc::new(Cell::new((0, 0)));
+    let seen = size.clone();
+    loader.connect_size_prepared(move |l, w, h| {
+        seen.set((w, h));
+        if i64::from(w) * i64::from(h) > MAX_IMG_PIXELS {
+            l.set_size(1, 1);
+        } else if w > DECODE_W {
+            l.set_size(DECODE_W, (i64::from(h) * i64::from(DECODE_W) / i64::from(w)).max(1) as i32);
+        }
+    });
+    let written = loader.write(&bytes);
+    let closed = loader.close();
+    let (w, h) = size.get();
+    if i64::from(w) * i64::from(h) > MAX_IMG_PIXELS {
+        return Err("image too large");
+    }
+    if written.is_err() || closed.is_err() {
+        return Err("image");
+    }
+    let pixbuf = loader.pixbuf().ok_or("image")?;
+    Ok((gdk::Texture::for_pixbuf(&pixbuf), w, h))
+}
+
 /// A piece of a table cell, with the link it belongs to (if any).
 type Seg = (String, Option<String>);
 
@@ -207,7 +280,7 @@ struct Ctx<'a> {
     out: Rendered,
     line_starts: Vec<usize>,
     /// Decoded pictures with their original size, and the pixels they hold.
-    images: HashMap<PathBuf, (gdk::Texture, i32, i32)>,
+    images: HashMap<PathBuf, Picture>,
     image_pixels: i64,
 }
 
@@ -321,47 +394,43 @@ impl Ctx<'_> {
         m
     }
 
-    /// The picture at `path` and its original size; None if it is over the limits.
-    fn texture(&mut self, path: &Path) -> Option<(gdk::Texture, i32, i32)> {
+    /// The picture at `path` with its original size, or why there is none. Failures
+    /// are remembered too, so a picture named many times costs one decode.
+    fn texture(&mut self, path: &Path) -> Picture {
         if let Some(t) = self.images.get(path) {
-            return Some(t.clone());
+            return t.clone();
         }
-        let (_, w, h) = gtk4::gdk_pixbuf::Pixbuf::file_info(path)?;
-        if std::fs::metadata(path).ok()?.len() > MAX_IMG_BYTES || i64::from(w) * i64::from(h) > MAX_IMG_PIXELS {
-            return None;
+        let mut pic = decode(path);
+        if let Ok((tex, ..)) = &pic {
+            let pixels = i64::from(tex.width()) * i64::from(tex.height());
+            if self.image_pixels + pixels > MAX_IMG_PIXELS {
+                pic = Err("image too large");
+            } else {
+                self.image_pixels += pixels;
+            }
         }
-        let tex = if w > DECODE_W {
-            gdk::Texture::for_pixbuf(&gtk4::gdk_pixbuf::Pixbuf::from_file_at_scale(path, DECODE_W, -1, true).ok()?)
-        } else {
-            gdk::Texture::from_filename(path).ok()?
-        };
-        let pixels = i64::from(tex.width()) * i64::from(tex.height());
-        if self.image_pixels + pixels > MAX_IMG_PIXELS {
-            return None;
-        }
-        self.image_pixels += pixels;
-        self.images.insert(path.to_path_buf(), (tex.clone(), w, h));
-        Some((tex, w, h))
+        self.images.insert(path.to_path_buf(), pic.clone());
+        pic
     }
 
     fn image(&mut self, dest: &str, alt: &str) {
         let path = self.base.map(|b| b.join(dest)).filter(|p| !dest.contains("://") && p.is_file());
         if let Some(p) = path {
-            if let Some((tex, w, h)) = self.texture(&p) {
-                let (w, h) = (w as f64, h as f64);
-                let k = (MAX_IMG_W / w).min(1.0);
-                let pic = gtk4::Picture::for_paintable(&tex);
-                pic.set_can_shrink(true);
-                pic.set_size_request((w * k) as i32, (h * k) as i32);
-                pic.set_halign(gtk4::Align::Start);
-                let mut it = self.buf.end_iter();
-                let anchor = self.buf.create_child_anchor(&mut it);
-                self.view.add_child_at_anchor(&pic, &anchor);
-                self.ins("\n", &[]);
-                return;
-            }
-            if gtk4::gdk_pixbuf::Pixbuf::file_info(&p).is_some() {
-                return self.ins(&format!("[image too large: {alt}]"), &["marker"]);
+            match self.texture(&p) {
+                Ok((tex, w, h)) => {
+                    let (w, h) = (w as f64, h as f64);
+                    let k = (MAX_IMG_W / w).min(1.0);
+                    let pic = gtk4::Picture::for_paintable(&tex);
+                    pic.set_can_shrink(true);
+                    pic.set_size_request((w * k) as i32, (h * k) as i32);
+                    pic.set_halign(gtk4::Align::Start);
+                    let mut it = self.buf.end_iter();
+                    let anchor = self.buf.create_child_anchor(&mut it);
+                    self.view.add_child_at_anchor(&pic, &anchor);
+                    self.ins("\n", &[]);
+                    return;
+                }
+                Err(why) => return self.ins(&format!("[{why}: {alt}]"), &["marker"]),
             }
         }
         self.ins(&format!("[image: {alt}]"), &["marker"]);
@@ -623,6 +692,17 @@ pub(crate) mod tests {
         let view: TextView = crate::readview::ReadView::new(&buf).upcast();
         let draw = |src: &str| render(&buf, &view, src, Some(&d), CodeLook::default());
         let text = || buf.text(&buf.start_iter(), &buf.end_iter(), false).to_string();
+
+        // a header is enough to refuse a picture; no decoder sees it
+        let png = [b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR".as_slice(), &30_000u32.to_be_bytes(), &30_000u32.to_be_bytes()].concat();
+        assert_eq!(header_size(&png), Some((30_000, 30_000)));
+        std::fs::write(d.join("bomb.png"), &png).unwrap();
+        draw("![bomb](bomb.png)\n");
+        assert!(text().contains("[image too large: bomb]"), "{}", text());
+        let jpeg = [0xff, 0xd8, 0xff, 0xe0, 0, 4, 0, 0, 0xff, 0xc0, 0, 11, 8, 0x12, 0x34, 0x56, 0x78, 1, 0, 0, 0];
+        assert_eq!(header_size(&jpeg), Some((0x5678, 0x1234)));
+        assert_eq!(header_size(b"GIF89a\x01\x02\x03\x04"), Some((0x0201, 0x0403)));
+        assert_eq!(header_size(b"not a picture"), None);
 
         draw("![big](huge.svg)\n");
         assert!(text().contains("[image too large: big]"), "{}", text());
